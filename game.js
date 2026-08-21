@@ -15,6 +15,8 @@ const rand = (a, b) => a + Math.random() * (b - a);
 let _goalTick = 0;
 // M5-1 性能：HUD 体征卡刷新节流(~10fps)，避免每帧 DOM 写入拖慢主循环
 let _hudStatsT = 0;
+// M5-1 存档续玩：自动存档节流（每 30s 静默写一次）
+let _saveTick = 0;
 
 /* ---------------- 资源与数学常量（全部来自数据层 content/*，Design §14） ---------------- */
 /* 数据层读取辅助：给定分区与提取函数，缺数据时抛错提示（由启动自检保证数据完整） */
@@ -775,6 +777,9 @@ class PlayScene extends Phaser.Scene {
     // M5-1 性能：HUD 体征卡节流到 ~10fps（100ms），降低每帧 DOM 压力
     _hudStatsT += d;
     if(_hudStatsT >= 0.1){ _hudStatsT = 0; renderHudStats(d); }
+    // M5-1 续玩：每 30 现实秒自动存档（仅在存活/未结算时）
+    _saveTick += d;
+    if(_saveTick >= 30){ _saveTick = 0; if(Core.running && !Core.died && !Core.won) saveGame(); }
     renderHudResources();
   }
 
@@ -1757,13 +1762,124 @@ function restartGame(){
   if(window.SimGrid) SimGrid.clear();
   if(window.SimPower) SimPower.clear();
   Core.visitedPlanets.add(START_PLANET.name);
-  // 场景可能尚未就绪（如加载早期点击），安全重启
-  if(game){
-    const ps=game.scene.getScene('Play');
-    if(ps && ps.scene.isActive()){ game.scene.stop('Play'); game.scene.start('Play'); }
-    else if(ps){ game.scene.start('Play'); }
-    // 若 Play 根本未注册（Boot 未完成），则由 Boot 正常启动，无需干预
+  launchPlayScene();
+}
+
+// 切换到/启动 Play 场景（隐藏菜单；首建 Phaser 实例由 Boot→Play 自动进入）
+function launchPlayScene(){
+  $('menuScreen').classList.add('hidden');
+  $('loadScreen').classList.add('hidden');
+  if(!game){ game=new Phaser.Game(config); return; }
+  const ps=game.scene.getScene('Play');
+  if(!ps){ return; }
+  if(ps.scene.isActive()){ game.scene.stop('Play'); game.scene.start('Play'); }
+  else { game.scene.start('Play'); Core.running=true; }
+}
+
+/* ============================================================
+ * M5-1 存档续玩：序列化/还原 Core 运行态到 localStorage
+ * （独立于 sim 层 SimSave；Core 才是实际运行态）
+ * ============================================================ */
+const SAVE_KEY='rs_game_save';
+function serializeSave(){
+  return {
+    v:1, ts:Date.now(), diffKey:SELECTED_DIFF_KEY,
+    galaxyDim: Core.galaxyDim || null,
+    planets: Core.planets || [],
+    planetName: Core.planet ? Core.planet.name : (Core.planets && Core.planets[0] ? Core.planets[0].name : START_PLANET.name),
+    time: Core.time, day: Core.day,
+    resources: Core.resources,
+    vitals: Core.vitals,
+    buildings: Core.buildings || {},
+    robots: Core.robots,
+    planetStash: Core.planetStash || {},
+    starmap: Core.starmap || { stage:-1, finished:false },
+    visited: Core.visitedPlanets ? [...Core.visitedPlanets] : [],
+    drone: Object.assign({}, Core.drone, { enriched:[...(Core.drone&&Core.drone.enriched?Core.drone.enriched:[])] }),
+    weather: Core.weather || { key:'clear', remain:0 },
+    flag: {
+      everGathered:Core.everGathered, everDrone:Core.everDrone, everComfort:Core.everComfort,
+      solarDebuff:Core.solarDebuff??1, solarDebuffHours:Core.solarDebuffHours||0,
+      gridHalfHours:Core.gridHalfHours||0,
+      richnessBuffMult:Core.richnessBuffMult??1, richnessBuffTimer:Core.richnessBuffTimer||0,
+      robotBuffMult:Core.robotBuffMult??1, robotBuffTimer:Core.robotBuffTimer||0,
+      robotDowntimeUnits:Core.robotDowntimeUnits||0, robotDowntime:Core.robotDowntime||0,
+      robotGlobalDebuff:Core.robotGlobalDebuff??1, cropBuff:Core.cropBuff??1,
+      signalTower:Core.signalTower||0,
+    },
+    eventCd: Object.assign({}, EVENT_CD),
+  };
+}
+function saveGame(){   // 自动存档（静默，失败仅告警不断玩）
+  try{ localStorage.setItem(SAVE_KEY, JSON.stringify(serializeSave())); return true; }
+  catch(e){ console.warn('[存档/续玩] 保存失败', e); return false; }
+}
+function hasSave(){ try{ return !!localStorage.getItem(SAVE_KEY); }catch(e){ return false; } }
+function loadSave(){
+  try{
+    const raw=localStorage.getItem(SAVE_KEY); if(!raw) return null;
+    const d=JSON.parse(raw); if(!d || d.v!==1) return null;   // 版本不兼容则视为无档
+    return d;
+  }catch(e){ console.warn('[存档/续玩] 读档失败', e); return null; }
+}
+function clearSave(){ try{ localStorage.removeItem(SAVE_KEY); }catch(e){} }
+
+// 读档后把既有设施重新铺回网格（占位防重叠），再绘基地
+function repopulateGrid(){
+  if(!window.SimGrid) return;
+  SimGrid.clear();
+  for(const k in Core.buildings){
+    const b=Core.buildings[k]; if(!b || !b.built || b.gx==null) continue;
+    const f=FACILITIES[k];
+    const w=b.w||(f&&f.grid?f.grid.w:1), h=b.h||(f&&f.grid?f.grid.h:1);
+    SimGrid.place(k, b.gx, b.gy, w, h);
   }
+}
+
+// 把存档数据套回 Core（纯状态，不触场景；之后走 launchPlayScene 渲染）
+function restoreSession(d){
+  SELECTED_DIFF_KEY = d.diffKey || 'normal';
+  Core.running=false; Core.died=false; Core.won=false;
+  Core.galaxyDim = d.galaxyDim || null;
+  Core.planets = d.planets || [];
+  Core.star = (d.galaxyDim && d.galaxyDim.star) || null;
+  Core.planet = Core.planets.find(p=>p.name===d.planetName) || Core.planets[0] || null;
+  Core.time=d.time||0; Core.day=d.day||1; Core.dayStart=0;
+  Core.resources = Object.assign({ metal:0, organics:0, energy:0, fuel:0, water:0, oxygen:0, food:0, silicon:0, siliconFuel:0 }, d.resources||{});
+  Core.vitals = Object.assign({}, d.vitals||{});
+  Core.buildings = d.buildings || {};
+  Core.robots = (d.robots!=null)?d.robots:3;
+  Core.planetStash = d.planetStash || {};
+  Core.starmap = d.starmap || { stage:-1, finished:false };
+  Core.visitedPlanets = new Set(d.visited||[]);
+  Core.drone = Object.assign({ state:'idle', tx:0, ty:0, cd:0, found:0, enriched:new Set() }, d.drone||{}, { enriched:new Set((d.drone&&d.drone.enriched)||[]) });
+  Core.weather = d.weather || { key:'clear', remain:0 };
+  const f=d.flag||{};
+  Core.everGathered=f.everGathered||false; Core.everDrone=f.everDrone||false; Core.everComfort=f.everComfort||false;
+  Core.solarDebuff=(f.solarDebuff!=null)?f.solarDebuff:1; Core.solarDebuffHours=f.solarDebuffHours||0;
+  Core.gridHalfHours=f.gridHalfHours||0;
+  Core.richnessBuffMult=(f.richnessBuffMult!=null)?f.richnessBuffMult:1; Core.richnessBuffTimer=f.richnessBuffTimer||0;
+  Core.robotBuffMult=(f.robotBuffMult!=null)?f.robotBuffMult:1; Core.robotBuffTimer=f.robotBuffTimer||0;
+  Core.robotDowntimeUnits=f.robotDowntimeUnits||0; Core.robotDowntime=f.robotDowntime||0;
+  Core.robotGlobalDebuff=(f.robotGlobalDebuff!=null)?f.robotGlobalDebuff:1; Core.cropBuff=(f.cropBuff!=null)?f.cropBuff:1;
+  Core.signalTower=f.signalTower||0;
+  for(const k in EVENT_CD) delete EVENT_CD[k];
+  if(d.eventCd) Object.assign(EVENT_CD, d.eventCd);
+  Core.cargoManifest=null;
+  // 兜底：存档缺星系信息时重建
+  if(!Core.planet || !Core.planets.length){ rebuildGalaxyFromDiff(); Core.planet = Core.planets.find(p=>p.name===d.planetName) || Core.planets[0] || null; }
+  if(window.SimPower) SimPower.clear();
+  repopulateGrid();
+}
+
+// 续玩入口：读档→还原→进场景（带 via 参数供 HUD 提示）
+function continueGame(){
+  const d=loadSave();
+  if(!d){ $('btnContinue').style.display='none'; toast('⚠ 暂无历史存档'); return; }
+  restoreSession(d);
+  hudShow(); renderHudStats(); renderGoalCard();
+  launchPlayScene();
+  toast('↻ 已读取上次进度，继续生存');
 }
 
 // ============================================================
@@ -1993,7 +2109,11 @@ function exitGoal(){ $('goalScreen').classList.add('hidden'); hudShow(); }
   spawnStars($('menuStars'), 90);
 
   // 事件
+  // M5-1 续玩：有存档时显示"继续上次"
+  $('btnContinue').style.display = hasSave() ? '' : 'none';
+  $('btnContinue').addEventListener('click',()=>continueGame());
   $('btnStart').addEventListener('click',()=>{
+    clearSave();                                          // M5-1：新开局清掉旧档，腾出续玩位
     $('menuScreen').classList.add('hidden');
     $('loadScreen').classList.add('hidden');
     if(!game){ game=new Phaser.Game(config); }           // 首次：Boot→Play 自动进入
