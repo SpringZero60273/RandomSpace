@@ -48,7 +48,10 @@ const VITALS_DEF = _cfg("life", (d) => d.vitals);
 const ROBOT_MAX = _cfg("facilities", (d) => d.grade.robotMax);
 const START_LIFE = _cfg("balance", (d) => d.start.life);   // M4-1 起始生命缓冲（前难后易）
 const STATION = _cfg("balance", (d) => d.station);          // M5-3 舱室几何与交互点
-const WIND_CFG = _cfg("balance", (d) => d.wind);            // M5-4 风速参数
+const WIND_CFG = _cfg("balance", (d) => d.wind);            // M5-5 风速刷新(m/s)
+const OXYGEN = _cfg("balance", (d) => d.oxygen);            // M5-5 氧气(cm³，真实数值)
+const INTERACT = _cfg("balance", (d) => d.interact);        // M5-5 舱内/采集交互时长
+const DRONE_CTRL = _cfg("balance", (d) => d.droneCtrl);     // M5-5 无人机远程操控效率
 const BUILD_CFG = _cfg("balance", (d) => d.build);          // M5-4 建造系统(交互施工/多台/升级)
 /* M5-4 设施多台：返回某类型的实例数组（兼容旧单实例对象），供 Core.lvl/eff/遍历使用 */
 function buildsOf(k){
@@ -183,34 +186,46 @@ function updatePodHint(scene){
   }
 }
 
-// 执行舱内交互：喝水/进食/睡眠
+// M5-5 推进交互时长：Core.time 前进 mins 分钟(1 分钟=60 游戏秒)，并按该时段生命体征演算推演
+function advanceInteractionTime(mins){
+  const V=VITALS_DEF, dayFrac=mins/24;      // mins 分钟 = mins/24 游戏天(1 分钟=1 游戏小时)
+  Core.time += mins*60;                     // 游戏时间前进 mins*60 秒
+  Core.day = Math.floor(Core.time/DAY_SEC)+1;
+  const scene=game && game.scene.getScene('Play');
+  const inCab=scene && scene.player ? isInCabin(scene.player.x, scene.player.y) : false;
+  // 体征在交互周期内推演：氧(舱内回满/出舱消耗)、水、食、疲劳
+  Core.vitals.oxygen = clamp(inCab ? V.oxygen.max : Core.vitals.oxygen - V.oxygen.outConsume*dayFrac, 0, V.oxygen.max);
+  Core.vitals.water  = clamp(Core.vitals.water  - V.water.consume*dayFrac, 0, V.water.max);
+  Core.vitals.food   = clamp(Core.vitals.food   - V.food.consume *dayFrac, 0, V.food.max);
+  Core.vitals.fatigue= clamp(Core.vitals.fatigue + V.fatigue.rise*dayFrac, 0, V.fatigue.max);
+}
+
+// 执行舱内交互：饮水/进食（M5-5 带时长）/无人机操控屏
 function doPodAction(key){
   const scene=game && game.scene.getScene('Play');
   if(!scene || !scene.pods || !scene.pods[key]) return;
   const V=VITALS_DEF;
   if(key==='drink'){
     if((Core.resources.water||0) < V.water.drinkCost){ toast('⚠ 仓库没水，先造【净水器】'); return; }
+    advanceInteractionTime(INTERACT.drinkMin);          // M5-5 交互 1 分钟
     Core.resources.water -= V.water.drinkCost;
     Core.vitals.water = clamp(Core.vitals.water + V.water.drinkRecovery, 0, V.water.max);
     pixelBurst(scene, scene.player.x, scene.player.y, { n:8, colors:[0x74c0fc,0xa5d8ff], up:true, spread:60, depth:18 });
-    toast(`💧 喝了口水，水分 +${V.water.drinkRecovery}`);
+    toast(`💧 饮水 ${INTERACT.drinkMin} 分钟，水分 +${V.water.drinkRecovery}`);
   } else if(key==='eat'){
     if((Core.resources.organics||0) < V.food.eatCost){ toast('⚠ 没有有机物，先采集或造【作物舱】'); return; }
+    advanceInteractionTime(INTERACT.eatMin);            // M5-5 交互 10 分钟
     Core.resources.organics -= V.food.eatCost;
     Core.vitals.food = clamp(Core.vitals.food + V.food.eatRecovery, 0, V.food.max);
     pixelBurst(scene, scene.player.x, scene.player.y, { n:8, colors:[0xffce6b,0xffa94d], up:true, spread:60, depth:18 });
-    toast(`🍖 吃过合成食物，饱食度 +${V.food.eatRecovery}`);
-  } else if(key==='rest'){
-    // M5-4 睡眠门槛：疲劳需高于 50% 才能入睡；所需床上时数按"8 小时回满=每小时回 12.5%"向上取整
-    const sleepHrPer100 = 8;                 // 8 小时清空 100% 疲劳
-    if(Core.vitals.fatigue <= 50){ toast(`⚠ 尚不疲惫（疲劳 ${Math.floor(Core.vitals.fatigue)}%≤50%），先活动一下再睡`); return; }
-    const needHr = Math.ceil( (Core.vitals.fatigue/100) * sleepHrPer100 );  // 向上取整所需游戏小时
-    Core.time += needHr*60;                  // 消耗 needHr 游戏小时
-    Core.day = Math.floor(Core.time/DAY_SEC)+1;
-    Core.vitals.fatigue = 0;
-    Core.vitals.mental = Math.max(0, Core.vitals.mental-15);
-    pixelBurst(scene, scene.player.x, scene.player.y, { n:10, colors:[0x9b8cff,0xb197fc], up:true, spread:70, depth:18 });
-    toast(`🛏 睡了一觉（${needHr} 小时），疲劳清零`);
+    toast(`🍖 进食 ${INTERACT.eatMin} 分钟，饱食度 +${V.food.eatRecovery}`);
+  } else if(key==='drone'){
+    // M5-5 无人机操控屏：远程操控采集，临时提升无人采集机效率
+    if(Core.robotCtrlT>0){ toast(`🖥 已处于远程操控状态，采集机效率 ${(DRONE_CTRL.ctrlEff*100).toFixed(0)}%`); return; }
+    advanceInteractionTime(DRONE_CTRL.workMin);
+    Core.robotCtrlT = DRONE_CTRL.ctrlSec;
+    pixelBurst(scene, scene.player.x, scene.player.y, { n:12, colors:[0x58c4ff,0x9b8cff], up:true, spread:80, depth:18 });
+    toast(`🖥 远程操控无人采集机 ${(DRONE_CTRL.ctrlSec/60).toFixed(0)} 分钟，采集效率升至 ${(DRONE_CTRL.ctrlEff*100).toFixed(0)}%（自动仅 x${DRONE_CTRL.autoEff}）`);
   }
 }
 
@@ -372,7 +387,7 @@ const Core = {
   planet:null,                      // 当前星球对象
   star:null,                        // M2-4 宿恒星（含 mass/solarMult）
   visitedPlanets:new Set(),         // 已访问
-  resources:{ metal:600, organics:400, energy:20, fuel:120, water:6, oxygen:15, food:7000, silicon:0, siliconFuel:0 },
+  resources:{ metal:600, organics:400, energy:20, fuel:120, water:6, oxygen:OXYGEN.initialCM3, food:7000, silicon:0, siliconFuel:0 },
   vitals:Object.assign({}, START_LIFE),   // M4-1 前难后易：起始生命缓冲来自数据层
   buildings:{},                     // key -> { level, built, gx, gy, w, h }
   planetStash:{},                   // M2-3 各星球分片快照 { name -> { buildings, resources } }
@@ -936,13 +951,19 @@ class PlayScene extends Phaser.Scene {
         ? `⛅ 天气：${w.name} — ${w.desc}`
         : '🌤 天空放晴，日照恢复');
     }
-    // ===== M5-4 风速演化：随风速档位波动 + 轻微随机扰动（供风力发电机产出系数）=====
+    // ===== M5-5 风速演化：单位 m/s。每 changeSec(5 分钟=300 现实秒) 刷新一次，档位随风速天气 =====
     {
       const wNow = WEATHER_C.pool.find(p=>p.key===Core.weather.key);
-      const target = wNow && wNow.wind!=null ? wNow.wind : 1.0;
-      // 向目标档位平滑逼近，叠加随机扰动，呈现"忽起忽落"的风
-      Core.wind = Core.wind + ((target - Core.wind)) * (d*0.6) + Math.sin(Core.time*0.06)*0.02 + (Math.random()-0.5)*0.06;
-      Core.wind = clamp(Core.wind, 0.2, Math.max(3.5, target));
+      const base = wNow && wNow.windMs!=null ? wNow.windMs : 2.0;   // 当前天气的风速档位(m/s)
+      if(Core.wind==null) Core.wind = base;
+      Core.windT = (Core.windT==null) ? WIND_CFG.changeSec : Core.windT - d;
+      if(Core.windT <= 0){                          // 到点刷新
+        Core.windT = WIND_CFG.changeSec;
+        Core.wind = base + (Math.random()-0.5)*WIND_CFG.jitter*2;   // ±jitter 扰动
+        Core.wind = Math.max(0.5, Core.wind);
+      } else if(Math.abs(Core.wind-base) > WIND_CFG.jitter+2){     // 换天气兜底：快速回归新档位
+        Core.wind += (base-Core.wind)*Math.min(1,d*0.5);
+      }
     }
     // M5-4 云影 + 天气粒子（雨/雪/沙）
     if(scene._updateWeatherFx) scene._updateWeatherFx(d);
@@ -980,14 +1001,16 @@ class PlayScene extends Phaser.Scene {
     const effW = (Core.lvl('water') && facilityCovered('water')) ? Core.eff('water').water : 0;
     const effO = (Core.lvl('oxygen')&& facilityCovered('oxygen'))? Core.eff('oxygen').oxygen: 0;
     const effF = (Core.lvl('farm')   && facilityCovered('farm'))  ? Core.eff('farm').food   : 0;
-    const oxyProd = effO*powOK*watOK;   // 氧气合成站实际产氧 kg/天
+    // M5-5 氧气改用 cm³：氧站效能×每效能产氧(cm³/天)，绿植恒产（速率不够消耗）
+    const plantO2 = OXYGEN.plantCM3unitDay * (OXYGEN.plants||0);
+    const oxyProd = (effO*OXYGEN.prodCM3unitDay + plantO2)*powOK*watOK;  // 氧气合成站+绿植实际产氧 cm³/天
     const watProd = effW*powOK;         // 净水器实际产水 kg/天
     const fooProd = effF*powOK*watOK;   // 作物舱实际产能 kJ/天
     // 储备资源同样累加（供跃迁/交易/展示）——M1-6 无限仓库直入
     // M3-3：星球特色系数接入——水 × spec.waterFuel，产氧/产食 × spec.waterFuel（有机物体系）
     const specW = planetSpec('waterFuel'), specR = planetSpec('metal'), specO = planetSpec('organics');
     storeAdd('water',  watProd*dayRate * specW);
-    storeAdd('oxygen', oxyProd*dayRate * specW);
+    storeAdd('oxygen', oxyProd*dayRate * specW);   // M5-5 单位 cm³
     storeAdd('food',   fooProd*dayRate * specO);
     // M3-1 无人采集机：接入电网才运行；每访问过一个富集资源点给予 +15% 全局采收加成（上限×3）
     const robotLive = facilityCovered('robot');
@@ -999,8 +1022,11 @@ class PlayScene extends Phaser.Scene {
     const richMult = (Core.planet.richness||1) * (Core.richnessBuffMult||1);
     const robotMult  = (Core.robotBuffMult||1) * (Core.robotGlobalDebuff!=null?Core.robotGlobalDebuff:1);
     const robotRun   = Math.max(0, Core.robots - (Core.robotDowntimeUnits||0));
-    storeAdd('metal',    robotRun*ROBOT_GATHER.metal   * richMult * enBonus * robotMult * robotPow * dayRate * specR);
-    storeAdd('organics', robotRun*ROBOT_GATHER.organics* richMult * enBonus * robotMult * robotPow * dayRate * specO);
+    // M5-5 无人采集机效率：自动采集仅手动的 x0.25；远程操控期间(robotCtrlT>0)提升至手动倍率
+    if(Core.robotCtrlT>0) Core.robotCtrlT -= d;
+    const robotEff = (Core.robotCtrlT>0) ? DRONE_CTRL.ctrlEff : DRONE_CTRL.autoEff;
+    storeAdd('metal',    robotRun*ROBOT_GATHER.metal   * richMult * enBonus * robotMult * robotPow * dayRate * specR * robotEff);
+    storeAdd('organics', robotRun*ROBOT_GATHER.organics* richMult * enBonus * robotMult * robotPow * dayRate * specO * robotEff);
 
     // M4-2 硅岩精炼器：接入电网才产出硅岩矿（星门点火燃料前驱）；无覆盖/缺电=停机
     const silLive = facilityCovered('silicon');
@@ -1017,9 +1043,18 @@ class PlayScene extends Phaser.Scene {
     let actMult = 1;
     if(vx!==0 || vy!==0){ actMult = V.water.walkMult; }   // 行走
     if(scene._gatherWorkT>0){ scene._gatherWorkT-=d; if(scene._gatherWorkT<0) scene._gatherWorkT=0; actMult=Math.max(actMult, V.water.workMult); } // 采集
-    // 氧气：舱内缓慢回升，出舱按 outConsume 消耗
-    if(inCabin){ Core.vitals.oxygen = clamp(Core.vitals.oxygen + V.oxygen.inRecover*dayRate, 0, V.oxygen.max); }
-    else       { Core.vitals.oxygen = clamp(Core.vitals.oxygen - V.oxygen.outConsume*dayRate, 0, V.oxygen.max); }
+    // M5-5 氧气：舱内氧气槽恒回满，直接消耗基地氧库(cm³)；氧库耗尽则氧气槽下泻(窒息)
+    {
+      const need = OXYGEN.consumeCM3perDay*dayRate;          // 本帧一人耗氧(cm³)
+      const stock = Core.resources.oxygen||0;
+      if(inCabin){
+        if(stock >= need){ Core.resources.oxygen = stock - need; Core.vitals.oxygen = V.oxygen.max; } // 舱内：槽保持100%
+        else { Core.resources.oxygen = 0; Core.vitals.oxygen = clamp(Core.vitals.oxygen - V.oxygen.outConsume*dayRate, 0, V.oxygen.max); }
+      } else { // 出舱：改用自身氧气槽(应急)，同时仍少量耗库(舱供不足则无)
+        Core.resources.oxygen = inCabin ? 0 : Math.max(0, stock - need*0.5);
+        Core.vitals.oxygen = clamp(Core.vitals.oxygen - V.oxygen.outConsume*dayRate, 0, V.oxygen.max);
+      }
+    }
     // 水分 / 饱食度：一直消耗 × 活动倍率
     Core.vitals.water = clamp(Core.vitals.water - V.water.consume*actMult*dayRate, 0, V.water.max);
     Core.vitals.food  = clamp(Core.vitals.food  - V.food.consume *actMult*dayRate, 0, V.food.max);
@@ -1174,7 +1209,9 @@ class PlayScene extends Phaser.Scene {
     if(scene._clouds){
       scene._cloudT += d;
       for(const c of scene._clouds){
-        c.x += c.getData('spd')*d*(Core.wind||1)*0.4;
+        // M5-5 风速单位为 m/s：映射到云影漂移系数（0.5~2 m/s=微风，18~20 m/s=狂风）
+      const wf = Math.max(0.3, Math.min(2.4, (Core.wind||1)*0.12));
+      c.x += c.getData('spd')*d*wf;
         if(c.x > WORLD_W*1.25) c.x = -WORLD_W*0.25;
         if(c.x < -WORLD_W*0.25) c.x = WORLD_W*1.25;
         c.setAlpha( scene._cloudT%20<1 ? rand(0.14,0.3) : c.alpha );
@@ -1331,6 +1368,10 @@ class PlayScene extends Phaser.Scene {
     const ag=scene.add.graphics().setDepth(2);
     ag.fillStyle(0x8b92a6,0.8).fillRoundedRect(cx-aw/2, ay-STATION.airlockH/2, aw, STATION.airlockH,3);
     ag.lineStyle(2,0x6b7287,0.7).strokeRoundedRect(cx-aw/2, ay-STATION.airlockH/2, aw, STATION.airlockH,3);
+    // M5-5 缓冲室金属地板：加拼接缝压纹（与主舱同质感）
+    ag.lineStyle(1,0x80889c,0.6);
+    for(let i=1;i<3;i++){ ag.lineBetween(cx-aw/2+i*aw/3, ay-STATION.airlockH/2+2, cx-aw/2+i*aw/3, ay+STATION.airlockH/2-2); }
+    ag.lineBetween(cx-aw/2+2, ay, cx+aw/2-2, ay);
     const alL=scene.add.rectangle(cx-aw/2, ay, th, STATION.airlockH, wall, wa).setDepth(4); scene._wallBodies.push(alL);
     const alR=scene.add.rectangle(cx+aw/2, ay, th, STATION.airlockH, wall, wa).setDepth(4); scene._wallBodies.push(alR);
     scene._airlock={ x:cx, y:ay, w:aw, h:STATION.airlockH };
@@ -1349,16 +1390,43 @@ class PlayScene extends Phaser.Scene {
       box.fillStyle(0x8b92a6,0.8).fillRect(pos.x-22,pos.y-8,44,26);
       box.lineStyle(2,0x4b5161,0.8).strokeRoundedRect(pos.x-22,pos.y-16,44,34,4);
       // 设备顶灯（对应颜色）
-      const ledCol = key==='drink'?0x74c0fc : key==='eat'?0xffce6b : 0x9b8cff;
+      const ledCol = key==='drink'?0x74c0fc : key==='eat'?0xffce6b : 0x58c4ff;
       scene.add.circle(pos.x-14,pos.y-10,3,ledCol).setDepth(7);
       scene.add.circle(pos.x+14,pos.y-10,3,ledCol).setDepth(7);
       // 设备名称
-      scene.add.text(pos.x,pos.y-2,p.emoji+'\n'+p.name,{fontSize: key==='rest'?10:11,color:'#eaf0ff',fontFamily:'inherit',align:'center',lineSpacing:-2}).setOrigin(0.5).setDepth(7);
+      scene.add.text(pos.x,pos.y-2,p.emoji+'\n'+p.name,{fontSize: key==='drone'?10:11,color:'#eaf0ff',fontFamily:'inherit',align:'center',lineSpacing:-2}).setOrigin(0.5).setDepth(7);
       // 发光交互圈（点击提示）
       const ring=scene.add.circle(pos.x,pos.y,30,0x58c4ff,0.12).setDepth(5);
       scene.tweens.add({targets:ring, scale:0.85, yoyo:true, repeat:-1, duration:1100, ease:'Sine.inOut'});
       scene.pods[key]={ x:pos.x, y:pos.y, key:key, name:p.name, emoji:p.emoji, tip:p.tip };
     }
+    // ===== M5-5 家居装饰：白条灯 / 换气扇 / 初始绿植（绿植产氧但速率不够消耗）=====
+    const D=(STATION.decor||{});
+    // 白色条状灯（顶壁内缘）
+    if(D.stripLights) for(const sl of D.stripLights){
+      scene.add.rectangle(cx+sl.x, cy+sl.y, sl.w, 6, 0xf2f6ff, 0.9).setDepth(5);
+      scene.add.rectangle(cx+sl.x, cy+sl.y+3, sl.w, 3, 0xffffff, 0.35).setDepth(5);
+    }
+    // 天花换气扇（旋转叶片）
+    if(D.fan){
+      const fx=cx+D.fan.x, fy=cy+D.fan.y;
+      const fan=scene.add.graphics().setDepth(5);
+      fan.fillStyle(0xcfd4e0,0.9).fillRoundedRect(fx-16,fy-16,32,32,6);
+      fan.lineStyle(1,0x8b92a6,0.7).strokeRoundedRect(fx-16,fy-16,32,32,6);
+      scene._fanBlades=scene.add.graphics().setDepth(5);
+      scene.tweens.add({targets:scene._fanBlades, angle:360, duration:1200, repeat:-1, ease:'Linear'});
+      scene.time.addEvent({delay:50, loop:true, callback:()=>{ if(scene._fanBlades){ scene._fanBlades.clear(); scene._fanBlades.fillStyle(0x9aa0b3,0.9); scene._fanBlades.slice(fx, fy, 9, 0, 2.4); scene._fanBlades.slice(fx, fy, 9, 2.4, 4.8); scene._fanBlades.slice(fx, fy, 9, 4.8, 6.28); scene._fanBlades.fillStyle(0x4b5161,0.9); scene._fanBlades.fillCircle(fx,fy,3); } }});
+    }
+    // 初始绿植（四角盆栽）
+    scene._plantCount=0;
+    if(D.plants) for(const pl of D.plants){
+      const px=cx+pl.x, py=cy+pl.y;
+      scene.add.rectangle(px, py+4, 26, 10, 0x5a5f74, 0.9).setDepth(5);      // 花盆
+      const plant=scene.add.image(px, py-12, 'organics');                     // 复用有机材质做叶簇
+      plant.setScale(0.7).setDepth(5).setTint(0x6fe0a8);
+      scene._plantCount++;
+    }
+    scene._plantCount = scene._plantCount||(OXYGEN.plants||0);
     // 墙体碰撞：玩家不可穿墙（气闸两侧亦挡，门洞留空）；同时保留 arcade coloodr 做兜底
     for(const g of scene._wallBodies){ try{ scene.physics.add.existing(g, true); }catch(e){} }
     if(scene.player && scene.player.body){
@@ -1607,12 +1675,14 @@ function gatherPoint(scene, spr){
   // M3-3：特色系数加成（金属 × spec.metal，有机物 × spec.organics）
   const specK = type==='metal' ? 'metal' : 'organics';
   const amt = rawAmt * planetSpec(specK);
+  // M5-5 采集交互时长：本次收集推进 gatherMin 分钟(游戏时间)，体征按此演算(出舱耗氧)
+  advanceInteractionTime(INTERACT.gatherMin);
   storeAdd(type==='metal'?'metal':'organics', amt);   // M1-6 无限仓库入库
   // 体能消耗（疲劳值上升）
   Core.vitals.fatigue=clamp(Core.vitals.fatigue+GATHER.fatigueCost, 0, VITALS_DEF.fatigue.max);
   // M3-5：引导目标：手动采集标记
   Core.everGathered = true;
-  toast(`采集到 ${type==='metal'?'金属':'有机物'} ${amt.toFixed(0)} kg`);
+  toast(`采集到 ${type==='metal'?'金属':'有机物'} ${amt.toFixed(0)} kg · 耗时 ${INTERACT.gatherMin} 分钟`);
   // M5-3：采集后进入"劳作"状态几秒，水分/饱食按×2 消耗
   if(scene && scene.add) scene._gatherWorkT = 6;
   // M4-4：采集瞬间像素粒子升腾（金属银蓝 / 有机物草绿）
@@ -1666,9 +1736,9 @@ function renderHudStats(){
   // 次级（温度/舒适/精神）
   const v=Core.vitals;
   $('astroSub').textContent=`温度 ${(v.temperature||0).toFixed(0)}° · 舒适 ${(v.comfort||0).toFixed(0)}% · 精神 ${(v.mental||0).toFixed(0)}%`;
-  // 当前行星 / 时间（挂在宇航员面板下方）+ M5-4 风速
+  // 当前行星 / 时间（挂在宇航员面板下方）+ M5-5 风速(单位 m/s)
   const w=weatherObs();
-  $('astroMeta').innerHTML=`🪐 ${Core.planet?Core.planet.name:'—'} · ${phaseIcon()}${phaseNameNow()} · ${fmtGameClock()}<br>🍃 风速 ${Core.wind.toFixed(2)}${w?` · ${w.name}`:''}`;
+  $('astroMeta').innerHTML=`🪐 ${Core.planet?Core.planet.name:'—'} · ${phaseIcon()}${phaseNameNow()} · ${fmtGameClock()}<br>🍃 风速 ${Core.wind!=null?Core.wind.toFixed(1):'0'} m/s${w?` · ${w.name}`:''}`;
 }
 
 // M5-4 游戏钟表：1 天 = 24 相位(=24 游戏小时)，跳动以相位 tick 为最小刻度
@@ -1683,10 +1753,10 @@ function fmtGameClock(){
 
 function statHelp(k){
   const tips={
-    oxygen:'氧气：在舱室/基地内自动回满，出舱后缓慢消耗。耗尽会窒息。',
+    oxygen:'氧气：舱内氧气槽恒回满，但会持续消耗［基地氧库·cm³］；出舱改用自身应急氧气槽，耗尽窒息。造【氧气合成站】补充氧库（绿植产氧速率有限）。',
     water:'水分：一直消耗，行走/采集更快。在舱内【饮水机】喝水恢复（消耗仓库水）。',
     food:'饱食度：一直消耗，行走/采集更快。在舱内【食物合成机】进食恢复（消耗有机物）。',
-    fatigue:'疲劳：恒速上升。在舱内床上睡眠（游戏内8小时）即可清空。',
+    fatigue:'疲劳：恒速上升。靠近基地主舱休息可较快恢复（舒适度越高恢复越快）。',
   };
   toast(tips[k]||'');
 }
@@ -1713,7 +1783,7 @@ function renderBuildResTop(){
 // M5-3 资源显示（直角框，不显示容量——仓库无限）
 const RES_KEYS=[
   ['metal','🟤','金属'],['organics','🌿','有机物'],['water','💧','水'],
-  ['oxygen','🫁','氧'],['food','🍖','食物'],['energy','⚡','能量'],['fuel','⛽','燃料'],
+  ['oxygen','🫁','氧·cm³'],['food','🍖','食物'],['energy','⚡','能量'],['fuel','⛽','燃料'],
 ];
 function renderHudResources(){
   const box=$('resContent'); if(!box) return;
@@ -1727,8 +1797,17 @@ function renderHudResources(){
   for(const [k,em,lb] of RES_KEYS){
     const row=box.querySelector(`[data-r="${k}"]`); if(!row) continue;
     const v=Core.resources[k]||0;
-    row.querySelector('b').textContent = fmt(v,0);
+    row.querySelector('b').textContent = fmtStockVal(k, v);
   }
+}
+// M5-5 仓库数值格式化：氧气用 立方厘米(cm³) 展示（K/M 缩略），其余沿用原格式
+function fmtStockVal(k,v){
+  if(k==='oxygen'){
+    if(v>=1e6) return (v/1e6).toFixed(2)+'M';
+    if(v>=1e3) return (v/1e3).toFixed(1)+'k';
+    return Math.round(v)+'';
+  }
+  return fmt(v,0);
 }
 
 /* ---------- 建造界面 ---------- */
@@ -1746,7 +1825,7 @@ const STORAGE_VIEW=[
   {k:'metal',    icon:'🟤', label:'金属',   unit:'kg'},
   {k:'organics', icon:'🌿', label:'有机物', unit:'kg'},
   {k:'water',    icon:'💧', label:'水分',   unit:'kg'},
-  {k:'oxygen',   icon:'🫁', label:'氧气',   unit:'kg'},
+  {k:'oxygen',   icon:'🫁', label:'氧气',   unit:'cm³'},
   {k:'food',     icon:'🌾', label:'食物',   unit:'kJ'},
   {k:'fuel',     icon:'⛽', label:'燃料',   unit:'kg'},
   {k:'energy',   icon:'⚡', label:'能量',   unit:'kWh'},
@@ -1768,7 +1847,7 @@ function renderStorage(){
     card.className='facility-card';
     card.innerHTML=`<div class="facility-name"><span style="font-size:22px">${s.icon}</span>
       ${s.label}<span class="facility-lv">∞ 无限</span></div>
-      <div class="facility-desc" style="font-size:20px;font-weight:800;color:#fff">${fmt(v,0)} <span style="font-size:12px;color:var(--ink-dim)">${s.unit}</span></div>`;
+      <div class="facility-desc" style="font-size:20px;font-weight:800;color:#fff">${fmtStockVal(s.k, v)} <span style="font-size:12px;color:var(--ink-dim)">${s.unit}</span></div>`;
     body.appendChild(card);
   }
 }
@@ -1857,7 +1936,7 @@ function renderBuildList(focus){
   });
 }
 function resIcon(c){ return {metal:'🟤',organics:'🌿',energy:'⚡',fuel:'⛽',water:'💧',oxygen:'🫁',silicon:'💠',siliconFuel:'🔥'}[c]||c; }
-function resUnit(c){ return {metal:'kg',organics:'kg',fuel:'kg',water:'kg',oxygen:'kg',energy:'kWh',silicon:'kg',siliconFuel:'kg'}[c]||''; }
+function resUnit(c){ return {metal:'kg',organics:'kg',fuel:'kg',water:'kg',oxygen:'cm³',energy:'kWh',silicon:'kg',siliconFuel:'kg'}[c]||''; }
 
 function facilityStatsLine(k,lvl){
   const f=FACILITIES[k]; if(!lvl) return f.rateLabel? `（尚未建造，构建后可持续产出）`: '';
@@ -2354,8 +2433,10 @@ function restartGame(){
   Core.time=0; Core.day=1; Core._picked=null; Core.planet=START_PLANET;
   // M3-4：按选中的难度预设重建四维
   rebuildGalaxyFromDiff();
-  Core.resources={ metal:600, organics:400, energy:20, fuel:120, water:6, oxygen:15, food:7000, silicon:0, siliconFuel:0 };
+  Core.resources={ metal:600, organics:400, energy:20, fuel:120, water:6, oxygen:OXYGEN.initialCM3, food:7000, silicon:0, siliconFuel:0 };
   Core.vitals=Object.assign({}, START_LIFE);   // M4-1 起始生命缓冲来自数据层
+  Core.wind=2.0; Core.windT=WIND_CFG.changeSec;      // M5-5 风速(m/s)复位
+  Core.robotCtrlT=0;                                  // M5-5 无人采集机远程操控增益复位
   Core.buildings={}; Core.robots=3; Core.visitedPlanets.clear();
   Core.planetStash={}; Core.cargoManifest=null;  // M2-3 分片/装载复位
   Core.starmap={ stage:-1, finished:false };      // M4-2 星门状态机：-1 未启动，0/1/2 阶段，finish=已点火
@@ -2797,6 +2878,12 @@ function exitGoal(){ $('goalScreen').classList.add('hidden'); hudShow(); }
   // M3-5：引导目标面板
   $('btnGoalAll').addEventListener('click',enterGoal);
   $('btnGoalBack').addEventListener('click',exitGoal);
+  // M5-5 左上信息面板折叠：‹ 收起(向左)，› 展开
+  $('btnPanelFold').addEventListener('click',()=>{
+    const c=$('hudLeft'); c.classList.toggle('collapsed');
+    $('btnPanelFold').textContent = c.classList.contains('collapsed') ? '›' : '‹';
+    $('btnPanelFold').title = c.classList.contains('collapsed') ? '展开信息面板' : '折叠收起信息面板';
+  });
   // M4-2：星门终局
   $('btnStarmap').addEventListener('click',enterStarmap);
   $('btnStarmapBack').addEventListener('click',exitStarmap);

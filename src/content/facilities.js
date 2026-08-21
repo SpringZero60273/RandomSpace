@@ -16,7 +16,7 @@
       base: { cost:{ metal:220, organics:30 }, water:1.2 }, rateLabel:'产水', rateUnit:'kg/天',
       needEnergy:3.5, grid:{ w:1, h:1 } },
     oxygen: { key:'oxygen', name:'氧气合成站', emoji:'🫁', icon:'⭕', desc:'电解水分离氧气，维持生命。',
-      base: { cost:{ metal:280, organics:50 }, oxygen:1.0 }, rateLabel:'产氧', rateUnit:'kg/天',
+      base: { cost:{ metal:280, organics:50 }, oxygen:1.0 }, rateLabel:'产氧', rateUnit:'万 cm³/天',
       needEnergy:5, needWater:0.9, grid:{ w:1, h:1 } },
     farm:   { key:'farm',   name:'作物舱', emoji:'🌱', icon:'🌾', desc:'水培种植作物，供给食物能量。',
       base: { cost:{ metal:240, organics:160 }, food:2800 }, rateLabel:'产能', rateUnit:'kJ/天',

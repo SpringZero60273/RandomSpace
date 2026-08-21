@@ -77,19 +77,19 @@
   // wind: 风速档位（用于风力发电机产出系数），clear 微风 / 阴云弱风 / 雷暴强风 / 沙暴烈风
   const WEATHER = {
     pool: [
-      { key:'clear',    name:'晴空',   solar:1.0, dur:tauSecOfGameHr(2),   prob:0.40, wind:1.0, desc:'万里无云，日照充足。' },
-      { key:'overcast', name:'阴云',   solar:0.55,dur:tauSecOfGameHr(2),   prob:0.26, wind:1.2, desc:'云层厚积，日照减弱。' },
-      { key:'sand',     name:'沙暴',   solar:0.35,dur:tauSecOfGameHr(1.5),prob:0.13, wind:3.2, desc:'尘沙蔽日，发电骤降、风力强劲。' },
-      { key:'storm',    name:'雷暴',   solar:0.20,dur:tauSecOfGameHr(1),  prob:0.09, wind:2.2, desc:'电闪雷鸣，几乎不见天日。' },
-      { key:'rain',     name:'雨天',   solar:0.45,dur:tauSecOfGameHr(1.5),prob:0.08, wind:1.5, desc:'细雨绵绵，地面泛起水花。' },
-      { key:'blizzard', name:'暴风雪', solar:0.15,dur:tauSecOfGameHr(1),  prob:0.04, wind:3.0, desc:'寒风卷雪，能见度骤降。' },
+      { key:'clear',    name:'晴空',   solar:1.0, dur:tauSecOfGameHr(2),   prob:0.40, windMs:2.0, desc:'万里无云，日照充足。' },
+      { key:'overcast', name:'阴云',   solar:0.55,dur:tauSecOfGameHr(2),   prob:0.26, windMs:3.5, desc:'云层厚积，日照减弱。' },
+      { key:'sand',     name:'沙暴',   solar:0.35,dur:tauSecOfGameHr(1.5),prob:0.13, windMs:15, desc:'尘沙蔽日，发电骤降、风力强劲。' },
+      { key:'storm',    name:'雷暴',   solar:0.20,dur:tauSecOfGameHr(1),  prob:0.09, windMs:20, desc:'电闪雷鸣，几乎不见天日、狂风大作。' },
+      { key:'rain',     name:'雨天',   solar:0.45,dur:tauSecOfGameHr(1.5),prob:0.08, windMs:7,  desc:'细雨绵绵，风力渐起。' },
+      { key:'blizzard', name:'暴风雪', solar:0.15,dur:tauSecOfGameHr(1),  prob:0.04, windMs:18, desc:'寒风卷雪，能见度骤降、狂风呼啸。' },
     ],
   };
 
-  // M5-4 风力发电：风速基准 + 随风速变动的随机扰动幅度（供 game.js 计算 wind 系数）
+  // M5-5 风速：单位 m/s。每 changeSec(现实秒) 刷新一次，档位随风速天气(weather.windMs)。
   const WIND = {
-    base: 1.0,          // 基础风速系数
-    jitter: 0.35,       // 每帧随机扰动幅度（风速在 weather.wind ± jitter 内浮动）
+    changeSec: 300,     // 风力刷新间隔(现实秒)：每 5 分钟一变
+    jitter: 1.5,        // 每档内随机扰动幅度(m/s)：风速在 weather.windMs ± jitter 内浮动
   };
 
   // M5-4 建造系统：交互式施工（宇航员逐次交互）与设施多台/升级上限
@@ -133,15 +133,46 @@
     podUseRange: 90,         // 距交互点多大判定"可交互"
     podSpeedMult: 0.5,       // 舱内行走减速（营造"室内"感）
     wallTh: 12,              // 墙体厚度（视觉与碰撞）
-    // 舱内三处交互点（相对舱中心偏移）
+    // M5-5 舱内交互点（相对舱中心偏移）：饮水机 / 食物合成机 / 无人机操控屏（取代休息舱）
     pods: {
-      drink: { emoji:'💧', name:'饮水机',   x:-105, y:60,
-        tip:'喝水（耗仓库水）' },
-      eat:   { emoji:'🍖', name:'食物合成机', x:105,  y:60,
-        tip:'进食（耗有机物）' },
-      rest:  { emoji:'🛏', name:'休息舱',   x:0,    y:-85,
-        tip:'睡眠恢复疲劳' },
+      drink: { emoji:'💧', name:'饮水机',     x:-120, y:25,
+        tip:'喝水（耗仓库水，交互1分钟）' },
+      eat:   { emoji:'🍖', name:'食物合成机', x:120,  y:25,
+        tip:'进食（耗有机物，交互10分钟）' },
+      drone: { emoji:'🖥', name:'无人机操控屏', x:0,  y:-95,
+        tip:'远程操控无人采集机（效率提升）' },
     },
+    // M5-5 舱内家居装饰（相对舱中心偏移）：白条灯 / 换气扇 / 初始绿植
+    decor: {
+      stripLights: [ {x:-70,y:-112,w:120}, {x:70,y:-112,w:120} ],  // 顶壁白色条状灯
+      fan:       { x:0,  y:-60 },                                  // 天花换气扇(中心)
+      plants:    [ {x:-150,y:-80}, {x:150,y:-80}, {x:-150,y:90}, {x:150,y:90} ], // 四角绿植
+    },
+  };
+
+  // M5-5 氧气：单位 立方厘米(cm³)。数值参考真人呼吸：成人静息约 550 L O2/天 ≈ 550,000 cm³/天
+  const OXYGEN = {
+    consumeCM3perDay: 550000,   // 一名宇航员舱内静息每游戏天耗氧(cm³)
+    outKgPerDay: 22,           // 出舱每游戏天耗尽宇航员氧气槽的速率(%槽)，沿用 life.oxygen.outConsume
+    prodCM3unitDay:  640000,   // 每台"1 效能单位"氧气合成站每游戏天产氧(cm³)
+    plantCM3unitDay: 9000,     // 每盆绿植每游戏天产氧(cm³，仅缓，远低于消耗)
+    plants: 4,                 // 舱内初始绿植盆数
+    initialCM3:      1700000,  // 起始基地氧库(cm³，约 3 天舱内消耗)
+  };
+
+  // M5-5 舱内/采集交互时长（单位分钟；1 游戏分钟 = 1 现实秒，推进 Core.time 并以生命体征演算推演）
+  const INTERACT = {
+    drinkMin: 1,       // 饮水交互时长(分钟)
+    eatMin:   10,      // 进食交互时长(分钟)
+    gatherMin:30,      // 采集交互时长(分钟，暂定)
+  };
+
+  // M5-5 无人机远程操控：自动采集仅手动的 x0.25，操作操控屏后临时提升至手动倍率
+  const DRONE_CTRL = {
+    autoEff: 0.25,     // 无人采集机自动采集效率 = 手动的 x0.25
+    ctrlEff: 1.0,      // 远程操控手动采集时效率（提升至 x1.0）
+    ctrlSec: 600,      // 一次远程操控的效率增益持续(现实秒)=10 分钟
+    workMin: 5,        // 一次远程操控交互耗时(分钟)
   };
 
   const BALANCE = SimData.register("balance", {
@@ -155,6 +186,9 @@
     power: POWER,
     weather: WEATHER,
     wind: WIND,
+    oxygen: OXYGEN,
+    interact: INTERACT,
+    droneCtrl: DRONE_CTRL,
     build: BUILD,
     starmap: STARMAP,
     station: STATION,
