@@ -811,6 +811,9 @@ class PlayScene extends Phaser.Scene {
     // 无线电力覆盖源初始化（M1-5）
     if(window.SimPower) SimPower.clear();
     if(window.SimPower) SimPower.setOrigin(BASE_R, BASE_R);
+    // M5-2 playtest 缺陷修复：每次进场景统一重建网格占用（开局/重开/跃迁/读档），
+    // 避免跨星球 scene.start 时残留上一星球占用导致放置冲突
+    if(window.SimGrid) repopulateGrid();
 
     // 网格地基（平铺可见格线，作为落点参考与视觉基底）
     const GR=SimGrid.GRID_R, CELL=SimGrid.CELL;
