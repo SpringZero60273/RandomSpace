@@ -1,0 +1,54 @@
+{
+  "_comment": "《随机空间》统一像素调色板（Design §8.1、§11.1）。所有素材与UI用色须取自本表，禁硬编码。M1-7 扩充首批素材用色。",
+  "world": {
+    "space_deep":   "#0a1233",
+    "space_mid":    "#131b4d",
+    "rock_hi":      "#3a4468",
+    "rock_lo":      "#232c4e",
+    "soil_hi":      "#6b4fb0",
+    "soil_lo":      "#3e2f63",
+    "crater":       "#1c2444"
+  },
+  "facility": {
+    "metal_hi":     "#c8d0e8",
+    "metal_lo":     "#7d82a8",
+    "metal_dark":   "#4c4f74",
+    "glass_line":   "#4a5bbf",
+    "hull":         "#1c2a63"
+  },
+  "energy": {
+    "blue_hi":      "#7ce0ff",
+    "blue_lo":      "#58c4ff",
+    "blue_dim":     "#2b4a7a"
+  },
+  "nature": {
+    "plant_hi":     "#8ce99a",
+    "plant_lo":     "#51cf66",
+    "plant_dark":   "#2f9e44",
+    "plant_stem":   "#14875a",
+    "crystal":      "#b197fc"
+  },
+  "astro": {
+    "suit_hi":      "#e8efff",
+    "suit_lo":      "#aeb8d8",
+    "suit_dark":    "#3a4a78",
+    "visor":        "#74c0fc",
+    "accent":       "#ff8fd0"
+  },
+  "ship": {
+    "hull_hi":      "#dbe3ff",
+    "hull_dark":    "#7a85bd",
+    "cockpit":      "#ffce6b",
+    "flame":        "#ff6b9a"
+  },
+  "danger_success": {
+    "danger":       "#ff7a9c",
+    "warn":         "#ffce6b",
+    "success":      "#6fe0a8"
+  },
+  "ui_glass": {
+    "blue":   "rgba(140,196,255,0.16)",
+    "white":  "rgba(228,236,248,0.12)",
+    "line":   "rgba(140,196,255,0.35)"
+  }
+}
