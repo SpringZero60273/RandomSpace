@@ -23,6 +23,14 @@
     --radius:16px;
     --shadow:0 8px 24px rgba(0,0,0,.35);
     --font:"Segoe UI","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+    /* M4-3 玻璃化统一令牌（Design §8）：克制低饱和淡蓝玻璃，去霓虹 */
+    --glass-fill:rgba(17,26,58,.62);        /* 玻璃面板基色 */
+    --glass-fill-hi:rgba(22,32,70,.72);     /* 略高不透明度（悬浮/重点） */
+    --glass-header:rgba(11,16,42,.58);      /* 页头/条带 */
+    --glass-line:rgba(120,146,225,.18);     /* 低饱和描边 */
+    --glass-line-hi:rgba(255,255,255,.08);  /* 顶部高光描边 */
+    --glass-blur:12px;                       /* 统一背景模糊 */
+    --glass-inner:inset 0 1px 0 rgba(255,255,255,.06); /* 玻璃内顶部高光 */
   }
   *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent;}
   html,body{width:100%;height:100%;overflow:hidden;background:var(--bg-deep);font-family:var(--font);color:var(--ink);}
@@ -43,13 +51,16 @@
 
   .panel-btn{
     border:none;cursor:pointer;font-family:var(--font);font-weight:700;
-    border-radius:14px;color:#061030;background:linear-gradient(135deg,#7ce0ff,#58c4ff);
-    box-shadow:0 6px 16px rgba(88,196,255,.35);transition:transform .12s ease,box-shadow .12s ease;
+    border-radius:12px;color:#eaf6ff;
+    background:linear-gradient(180deg,var(--glass-fill-hi),var(--glass-fill));
+    border:1px solid var(--glass-line);
+    box-shadow:var(--glass-inner),0 4px 12px rgba(0,0,0,.25);
+    transition:transform .12s ease,border-color .12s ease,background .12s ease;
   }
-  .panel-btn:hover{transform:translateY(-2px);box-shadow:0 10px 22px rgba(88,196,255,.45);}
+  .panel-btn:hover{transform:translateY(-1px);border-color:rgba(120,146,225,.35);}
   .panel-btn:active{transform:translateY(0);}
-  .panel-btn.secondary{background:linear-gradient(135deg,#b5a8ff,#9b8cff);box-shadow:0 6px 16px rgba(155,140,255,.35);}
-  .panel-btn.soft{background:var(--panel-soft);color:var(--ink);box-shadow:none;border:1px solid var(--line);}
+  .panel-btn.secondary{background:linear-gradient(180deg,rgba(45,38,86,.8),rgba(34,28,70,.8));}
+  .panel-btn.soft{background:rgba(30,40,78,.55);color:var(--ink);box-shadow:var(--glass-inner);border:1px solid var(--glass-line);}
   .panel-btn:disabled{filter:grayscale(.8) brightness(.7);cursor:not-allowed;transform:none;box-shadow:none;}
 
   /* ============ 开始界面 ============ */
@@ -58,16 +69,14 @@
   @keyframes floatLogo{0%,100%{transform:translateY(0)}50%{transform:translateY(-12px)}}
   .game-title{
     font-size:clamp(44px,8vw,78px);font-weight:900;letter-spacing:.05em;
-    background:linear-gradient(120deg,#7ce0ff,#9b8cff,#ff8fd0,#7ce0ff);
-    background-size:300% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;
-    animation:shimmer 6s linear infinite;
+    background:linear-gradient(160deg,#cfd8ff 0%,#7ce0ff 45%,#9b8cff 100%);
+    -webkit-background-clip:text;background-clip:text;color:transparent;
   }
-  @keyframes shimmer{0%{background-position:0% 0}100%{background-position:300% 0}}
   .game-sub{color:var(--ink-dim);font-size:clamp(13px,2.4vw,18px);letter-spacing:.35em;margin-top:10px;}
   .menu-card{
     position:relative;z-index:2;margin-top:34px;padding:26px 34px;max-width:560px;
-    background:rgba(28,42,99,.55);border:1px solid var(--line);border-radius:20px;backdrop-filter:blur(8px);
-    box-shadow:var(--shadow);text-align:left;
+    background:var(--glass-fill);border:1px solid var(--glass-line);border-radius:20px;
+    backdrop-filter:blur(var(--glass-blur));box-shadow:var(--glass-inner),var(--shadow);text-align:left;
   }
   .menu-card h3{font-size:15px;color:var(--accent);margin-bottom:12px;letter-spacing:.1em;}
   .menu-card ul{list-style:none;}
@@ -83,9 +92,9 @@
   .hud-row{position:absolute;left:0;right:0;top:0;display:flex;gap:10px;padding:12px 14px;flex-wrap:wrap;pointer-events:none;}
   .stat-card{
     pointer-events:auto;user-select:none;min-width:118px;padding:8px 12px;cursor:pointer;
-    background:rgba(28,42,99,.66);border:1px solid var(--line);border-radius:12px;backdrop-filter:blur(6px);
-    box-shadow:0 4px 14px rgba(0,0,0,.25);display:flex;flex-direction:column;gap:5px;
-    transition:transform .12s;
+    background:var(--glass-fill);border:1px solid var(--glass-line);border-radius:12px;
+    backdrop-filter:blur(var(--glass-blur));box-shadow:var(--glass-inner),0 4px 14px rgba(0,0,0,.22);
+    display:flex;flex-direction:column;gap:5px;transition:transform .12s;
   }
   .stat-card:hover{transform:translateY(-2px);}
   .stat-card.critical{animation:pulse .8s infinite;}
@@ -97,27 +106,29 @@
   .stat-fill{height:100%;border-radius:4px;transition:width .2s,background .2s;}
   .hud-bottom{position:absolute;left:50%;bottom:16px;transform:translateX(-50%);display:flex;gap:12px;pointer-events:auto;flex-wrap:wrap;justify-content:center;}
   .fab{
-    border:none;cursor:pointer;font-family:var(--font);font-weight:800;color:#061030;border-radius:16px;
+    border:none;cursor:pointer;font-family:var(--font);font-weight:800;color:#eaf6ff;border-radius:14px;
     padding:14px 22px;font-size:15px;display:flex;align-items:center;gap:8px;
-    background:linear-gradient(135deg,#7ce0ff,#58c4ff);box-shadow:0 8px 20px rgba(88,196,255,.4);
-    transition:transform .12s,box-shadow .12s;
+    background:linear-gradient(180deg,var(--glass-fill-hi),var(--glass-fill));
+    border:1px solid var(--glass-line);box-shadow:var(--glass-inner),0 5px 14px rgba(0,0,0,.25);
+    transition:transform .12s,border-color .12s;
   }
-  .fab.alt{background:linear-gradient(135deg,#b5a8ff,#9b8cff);box-shadow:0 8px 20px rgba(155,140,255,.4);}
-  .fab.soft{background:var(--panel-soft);color:var(--ink);box-shadow:none;border:1px solid var(--line);}
-  .fab:hover{transform:translateY(-3px);}
-  .fab.soft:hover{transform:translateY(-3px);}
+  .fab.alt{background:linear-gradient(180deg,rgba(45,38,86,.82),rgba(34,28,70,.82));}
+  .fab.soft{background:rgba(30,40,78,.55);color:var(--ink);box-shadow:var(--glass-inner);border:1px solid var(--glass-line);}
+  .fab:hover{transform:translateY(-2px);border-color:rgba(120,146,225,.35);}
+  .fab.soft:hover{transform:translateY(-2px);}
 
   /* ============ 建造界面（新页面）============ */
-  .build-header{position:relative;z-index:2;display:flex;align-items:center;gap:14px;padding:18px 22px;border-bottom:1px solid var(--line);background:rgba(13,18,48,.5);backdrop-filter:blur(8px);}
+  .build-header{position:relative;z-index:2;display:flex;align-items:center;gap:14px;padding:18px 22px;border-bottom:1px solid var(--glass-line);background:var(--glass-header);backdrop-filter:blur(var(--glass-blur));box-shadow:var(--glass-inner);}
   .build-header h2{font-size:20px;letter-spacing:.05em;}
   .build-res{display:flex;gap:14px;flex-wrap:wrap;margin-left:auto;font-size:13px;color:var(--ink-dim);}
   .build-res span b{color:#fff;font-weight:700;}
   .build-body{position:relative;z-index:2;flex:1;overflow:auto;padding:22px;display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:18px;align-content:start;}
   .facility-card{
-    background:rgba(28,42,99,.6);border:1px solid var(--line);border-radius:18px;padding:18px;
-    display:flex;flex-direction:column;gap:12px;transition:border-color .15s,transform .15s;
+    background:var(--glass-fill);border:1px solid var(--glass-line);border-radius:16px;padding:18px;
+    display:flex;flex-direction:column;gap:12px;box-shadow:var(--glass-inner);
+    transition:border-color .15s,transform .15s;
   }
-  .facility-card:hover{transform:translateY(-3px);}
+  .facility-card:hover{transform:translateY(-2px);}
   .facility-icon{width:52px;height:52px;border-radius:14px;display:flex;align-items:center;justify-content:center;font-size:26px;background:var(--panel-soft);border:1px solid var(--line);}
   .facility-name{font-size:16px;font-weight:700;display:flex;align-items:center;gap:10px;}
   .facility-lv{font-size:12px;color:var(--accent);background:rgba(88,196,255,.15);padding:2px 8px;border-radius:8px;}
@@ -132,11 +143,11 @@
   .back-btn{font-size:14px;padding:10px 18px;}
 
   /* ============ 星球地图界面 ============ */
-  .map-header{position:relative;z-index:2;display:flex;align-items:center;gap:14px;padding:18px 22px;border-bottom:1px solid var(--line);background:rgba(13,18,48,.5);backdrop-filter:blur(8px);}
+  .map-header{position:relative;z-index:2;display:flex;align-items:center;gap:14px;padding:18px 22px;border-bottom:1px solid var(--glass-line);background:var(--glass-header);backdrop-filter:blur(var(--glass-blur));box-shadow:var(--glass-inner);}
   .map-header h2{font-size:20px;letter-spacing:.05em;}
   .map-body{position:relative;z-index:2;flex:1;display:flex;flex-direction:column;padding:20px;}
-  .map-canvas-wrap{flex:1;position:relative;border-radius:20px;overflow:hidden;border:1px solid var(--line);background:radial-gradient(120% 120% at 50% 0%,#1c2a63, #0a1233);min-height:280px;}
-  .map-info{position:absolute;z-index:2;left:16px;top:16px;background:rgba(13,18,48,.75);border:1px solid var(--line);border-radius:14px;padding:12px 16px;max-width:220px;backdrop-filter:blur(6px);font-size:12px;color:var(--ink-dim);}
+  .map-canvas-wrap{flex:1;position:relative;border-radius:20px;overflow:hidden;border:1px solid var(--glass-line);background:radial-gradient(120% 120% at 50% 0%,#1c2a63, #0a1233);min-height:280px;}
+  .map-info{position:absolute;z-index:2;left:16px;top:16px;background:var(--glass-fill);border:1px solid var(--glass-line);border-radius:14px;padding:12px 16px;max-width:220px;backdrop-filter:blur(var(--glass-blur));box-shadow:var(--glass-inner);font-size:12px;color:var(--ink-dim);}
   .map-info h4{color:#fff;font-size:14px;margin-bottom:6px;}
   .map-info .bar{height:5px;background:rgba(255,255,255,.12);border-radius:4px;margin:4px 0;overflow:hidden;}
   .map-info .bar i{display:block;height:100%;border-radius:4px;}
@@ -145,21 +156,33 @@
   /* ============ 事件 / 提示 ============ */
   #toast{position:fixed;z-index:60;left:50%;bottom:90px;transform:translateX(-50%);display:flex;flex-direction:column;gap:8px;align-items:center;pointer-events:none;}
   .toast-msg{
-    background:rgba(13,18,48,.85);border:1px solid var(--line);color:var(--ink);font-size:13px;
-    padding:10px 18px;border-radius:12px;box-shadow:var(--shadow);animation:toastIn .25s ease;max-width:70vw;text-align:center;
+    background:var(--glass-fill-hi);border:1px solid var(--glass-line);color:var(--ink);font-size:13px;
+    padding:10px 18px;border-radius:12px;box-shadow:var(--glass-inner),var(--shadow);animation:toastIn .25s ease;max-width:70vw;text-align:center;
   }
   @keyframes toastIn{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:translateY(0)}}
+
+  /* ============ 通用玻璃外层遮蔽 + overlay 面板卡（M4-3 统一封装）============ */
+  .overlay-mask{position:absolute;inset:0;background:rgba(5,9,28,.74);backdrop-filter:blur(3px);z-index:32;display:flex;align-items:center;justify-content:center;}
+  .overlay-card{
+    background:var(--glass-fill-hi);border:1px solid var(--glass-line);border-radius:18px;
+    padding:24px;max-width:540px;width:90%;max-height:82vh;overflow-y:auto;
+    box-shadow:var(--glass-inner),var(--shadow);
+  }
+  /* HUD 右上目标卡（原内联样式收拢为令牌类） */
+  #goalCard{position:absolute;right:12px;top:12px;max-width:270px;pointer-events:auto;
+    background:var(--glass-fill);border:1px solid var(--glass-line);border-radius:12px;
+    padding:10px 12px;backdrop-filter:blur(var(--glass-blur));box-shadow:var(--glass-inner),var(--shadow);}
 
   /* ============ 死亡 / 胜利 ============ */
   .end-screen{position:fixed;inset:0;z-index:50;display:flex;align-items:center;justify-content:center;background:rgba(6,9,30,.82);backdrop-filter:blur(6px);opacity:0;pointer-events:none;transition:opacity .4s;}
   .end-screen.show{opacity:1;pointer-events:auto;}
-  .end-card{text-align:center;background:var(--panel);border:1px solid var(--line);border-radius:24px;padding:40px 48px;max-width:520px;box-shadow:var(--shadow);animation:floatLogo 4s ease-in-out infinite;}
+  .end-card{text-align:center;background:var(--glass-fill-hi);border:1px solid var(--glass-line);border-radius:24px;padding:40px 48px;max-width:520px;box-shadow:var(--glass-inner),var(--shadow);animation:floatLogo 4s ease-in-out infinite;}
   .end-title{font-size:38px;font-weight:900;margin-bottom:6px;}
   .end-title.dead{color:var(--danger);}
-  .end-title.win{background:linear-gradient(120deg,#7ce0ff,#9b8cff);-webkit-background-clip:text;background-clip:text;color:transparent;}
+  .end-title.win{background:linear-gradient(160deg,#cfd8ff,#7ce0ff);-webkit-background-clip:text;background-clip:text;color:transparent;}
   .end-sub{color:var(--ink-dim);margin-bottom:20px;font-size:15px;}
   .end-stats{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:26px;font-size:13px;color:var(--ink-dim);}
-  .end-stats div{background:var(--panel-soft);border-radius:12px;padding:10px;border:1px solid var(--line);}
+  .end-stats div{background:var(--glass-fill);border-radius:12px;padding:10px;border:1px solid var(--glass-line);}
   .end-stats b{display:block;color:#fff;font-size:17px;font-variant-numeric:tabular-nums;}
 
   @media(max-width:720px){
@@ -171,6 +194,10 @@
     .hud-bottom .fab{flex:0 1 auto;padding:10px 12px;font-size:12px;}
     .facility-actions{flex-direction:column;}
     .end-card{padding:24px 18px;}
+    /* M4-3 移动端：目标卡收窄、隐藏侧边详情以保护画面 */
+    #goalCard{right:8px;top:8px;max-width:210px;padding:8px 10px;}
+    #goalContent{font-size:11px;}
+    .map-info{display:none;}
   }
   @media(max-width:400px){
     .hud-bottom .fab{font-size:11px;padding:8px 9px;gap:4px;}
@@ -272,8 +299,7 @@
     </div>
   </div>
   <!-- M2-3 装载清单 overlay -->
-  <div id="cargoOverlay" class="screen hidden" style="position:absolute;inset:0;background:rgba(5,10,30,0.85);z-index:30;display:flex;align-items:center;justify-content:center">
-    <div style="background:var(--panel);border:1px solid var(--border);border-radius:16px;padding:24px;max-width:460px;width:90%;max-height:80vh;overflow-y:auto">
+  <div id="cargoOverlay" class="screen hidden overlay-mask" style="z-index:30"><div class="overlay-card" style="max-width:460px;">
       <h3 style="margin:0 0 4px;font-size:18px">📦 装载清单</h3>
       <p id="cargoDest" style="margin:0 0 12px;font-size:13px;color:var(--ink-dim)"></p>
       <div id="cargoRows" style="display:flex;flex-direction:column;gap:10px"></div>
@@ -314,8 +340,7 @@
 <div id="hud" class="hidden">
   <div class="hud-row" id="hudStats"></div>
   <!-- M3-5 引导目标卡（悬浮在右上） -->
-  <div id="goalCard" style="position:absolute;right:12px;top:12px;max-width:270px;pointer-events:auto;
-       background:rgba(28,42,99,.7);border:1px solid var(--line);border-radius:12px;padding:10px 12px;backdrop-filter:blur(6px);box-shadow:var(--shadow)">
+  <div id="goalCard">
     <div style="display:flex;align-items:center;gap:6px;margin-bottom:4px">
       <span style="font-size:13px">🎯 当前目标</span>
       <button class="panel-btn soft" id="btnGoalAll" style="padding:3px 8px;font-size:11px;margin-left:auto">全部</button>
@@ -355,8 +380,7 @@
 
 <div id="toast"></div>
 <!-- M3-2 随机事件决策卡片 -->
-<div id="eventOverlay" class="screen hidden" style="position:absolute;inset:0;background:rgba(5,10,30,0.82);z-index:32;display:flex;align-items:center;justify-content:center">
-  <div style="background:var(--panel);border:1px solid var(--border);border-radius:18px;padding:24px;max-width:540px;width:90%;max-height:82vh;overflow-y:auto;box-shadow:var(--shadow)">
+<div id="eventOverlay" class="screen hidden overlay-mask"><div class="overlay-card">
     <div style="display:flex;align-items:center;gap:14px;margin-bottom:10px">
       <div id="evEmoji" style="font-size:52px;line-height:1">💎</div>
       <div style="flex:1">
@@ -367,18 +391,15 @@
     <p id="evDesc" style="font-size:14px;line-height:1.6;color:#d6ddff;margin:0 0 16px;border-left:3px solid var(--accent);padding-left:12px"></p>
     <div id="evMandatory" style="font-size:12px;color:#ffb4c4;margin-bottom:12px;min-height:16px"></div>
     <div id="evChoices" style="display:flex;flex-direction:column;gap:10px"></div>
-  </div>
-</div>
+  </div></div>
 <!-- M3-2 事件日志面板 -->
-<div id="logOverlay" class="screen hidden" style="position:absolute;inset:0;background:rgba(5,10,30,0.82);z-index:31;display:flex;align-items:center;justify-content:center">
-  <div style="background:var(--panel);border:1px solid var(--border);border-radius:18px;padding:24px;max-width:520px;width:90%;max-height:82vh;overflow-y:auto;box-shadow:var(--shadow)">
+<div id="logOverlay" class="screen hidden overlay-mask"><div class="overlay-card" style="max-width:520px;">
     <div style="display:flex;align-items:center;gap:12px;margin-bottom:12px">
       <h3 style="margin:0;font-size:18px">📖 事件日志</h3>
       <button class="panel-btn soft" id="btnLogBack" style="margin-left:auto;padding:8px 14px;font-size:13px">← 关闭</button>
     </div>
     <div id="logList" style="display:flex;flex-direction:column;gap:10px"></div>
-  </div>
-</div>
+  </div></div>
 
 
 <!-- ================= 结算界面 ================= -->
@@ -398,7 +419,7 @@
 <script>
   // 本地脚本统一 cache-bust：改动 src/* 后增大 V，强制浏览器重取，避免启发式缓存旧脚本（M2-2 验证踩坑后根治）
   (function(){
-    var V=2026082112;
+    var V=2026082113;
     var files=[
       'src/content/registry.js','src/content/balancing.js','src/content/planets.js',
       'src/content/facilities.js','src/content/life.js','src/content/collect.js','src/content/drone.js','src/content/events.js',
