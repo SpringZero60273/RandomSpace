@@ -23,8 +23,8 @@
       // 消耗机制同水分；舱内食物合成机回补并消耗有机物
       consume:9, walkMult:1.5, workMult:2.0, eatRecovery:45, eatCost:4 },
     fatigue:{ init:0, max:100, label:'疲劳', unit:'%', color:'#9b8cff', mode:'max',
-      // 恒定上升；舱内床上"睡眠"（游戏内 sleepHours 小时）回满
-      rise:6, sleepHours:8 },
+      // 恒定上升；M5-6 提升基准为 1%/游戏小时，交互(建造/采集等)期间另按 6.25%/小时加速
+      rise:24, sleepHours:8 },
     // ---------- 次级（机制保留，不占主面板）----------
     mental:{ init:0, max:100, label:'精神', unit:'%', color:'#ff8fd0', tick:0.18, mode:'max' },
     temperature:{ init:60, max:100, label:'温度', unit:'°', min:0, color:'#ff922b', mode:'min' },

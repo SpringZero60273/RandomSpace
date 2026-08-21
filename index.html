@@ -102,6 +102,8 @@
   .res-chips{display:flex;flex-direction:column;gap:3px;}
   .res-line{display:flex;justify-content:space-between;gap:8px;font-size:12px;color:var(--ink);}
   .res-line b{font-variant-numeric:tabular-nums;color:#fff;font-weight:700;}
+  /* M5-6 资源单位小标 */
+  .res-line .res-unit{font-style:normal;font-size:10px;color:var(--ink-dim);margin-left:auto;align-self:center;}
   .astro-bars{display:flex;flex-direction:column;gap:6px;}
   .astro-row{display:grid;grid-template-columns:46px 1fr 40px;align-items:center;gap:8px;font-size:12px;}
   .astro-row .lbl{color:var(--ink-dim);}
@@ -116,6 +118,15 @@
   /* M5-5 左信息面板折叠：收起时隐藏库存/宇航员卡，仅留折叠按钮于左上 */
   .hud-fold{pointer-events:auto;width:26px;height:26px;padding:0;font-size:18px;line-height:1;flex:none;border-radius:6px;}
   .hud-left.collapsed .corner-box{display:none;}
+
+  /* M5-6 独立时间圆盘：背景色随昼夜相位，指针旋转指示时刻 */
+  #clockCard{position:absolute;top:12px;left:50%;transform:translateX(-50%);text-align:center;pointer-events:none;z-index:12;}
+  #clockDial{position:relative;width:72px;height:72px;border-radius:50%;border:2px solid rgba(255,255,255,.35);margin:0 auto;
+    box-shadow:var(--glass-inner),0 4px 16px rgba(0,0,0,.35);transition:background .8s ease;overflow:hidden;}
+  #clockHandWrap{position:absolute;inset:0;transition:transform .3s linear;}
+  #clockHand{position:absolute;left:50%;top:6px;width:2.5px;height:30px;margin-left:-1.25px;background:#fff;border-radius:2px;box-shadow:0 0 4px rgba(0,0,0,.5);}
+  #clockHub{position:absolute;left:50%;top:50%;width:7px;height:7px;margin:-3.5px 0 0 -3.5px;border-radius:50%;background:#fff;box-shadow:0 0 5px rgba(255,255,255,.7);}
+  #clockText{font-size:12px;color:#fff;margin-top:6px;font-weight:700;text-shadow:0 1px 3px rgba(0,0,0,.6);white-space:nowrap;}
 
   /* 引导目标卡（可收起） */
   #goalCard{position:absolute;right:12px;top:12px;max-width:280px;pointer-events:auto;background:var(--glass-fill);border:1px solid var(--glass-line);border-radius:12px;padding:8px 10px;backdrop-filter:blur(var(--glass-blur));box-shadow:var(--glass-inner),var(--shadow);}
@@ -232,6 +243,11 @@
     /* M4-3 移动端：目标卡收窄、隐藏侧边详情以保护画面 */
     #goalCard{right:8px;top:8px;max-width:200px;padding:7px 9px;}
     #goalContent{font-size:11px;}
+    /* M5-6 移动端：时间圆盘缩小，避免遮挡 */
+    #clockCard{top:8px;}
+    #clockDial{width:58px;height:58px;border-width:1.5px;}
+    #clockHand{top:5px;height:24px;}
+    #clockText{font-size:11px;}
     .map-info{display:none;}
     #podHint{bottom:70px;font-size:12px;}
   }
@@ -426,6 +442,14 @@
     </div>
     <div id="goalContent"></div>
   </div>
+  <!-- M5-6 独立时间圆盘：背景色指示昼夜，指针指示时刻，下方显示具体时间 -->
+  <div id="clockCard">
+    <div id="clockDial">
+      <div id="clockHandWrap"><div id="clockHand"></div></div>
+      <div id="clockHub"></div>
+    </div>
+    <div id="clockText"></div>
+  </div>
   <!-- 舱内交互提示 -->
   <div id="podHint" style="display:none"></div>
   <!-- 底部操作栏（左→右一行，超宽自动折叠到"更多"弹层） -->
@@ -506,7 +530,7 @@
 <script>
   // 本地脚本统一 cache-bust：改动 src/* 后增大 V，强制浏览器重取，避免启发式缓存旧脚本（M2-2 验证踩坑后根治）
   (function(){
-    var V=2026082210;
+    var V=2026082211;
     var files=[
       'src/content/registry.js','src/content/balancing.js','src/content/planets.js',
       'src/content/facilities.js','src/content/life.js','src/content/collect.js','src/content/drone.js','src/content/events.js',

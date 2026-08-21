@@ -193,11 +193,12 @@ function advanceInteractionTime(mins){
   Core.day = Math.floor(Core.time/DAY_SEC)+1;
   const scene=game && game.scene.getScene('Play');
   const inCab=scene && scene.player ? isInCabin(scene.player.x, scene.player.y) : false;
-  // 体征在交互周期内推演：氧(舱内回满/出舱消耗)、水、食、疲劳
+  // 体征在交互周期内推演：氧(舱内回满/出舱消耗)、水、食
   Core.vitals.oxygen = clamp(inCab ? V.oxygen.max : Core.vitals.oxygen - V.oxygen.outConsume*dayFrac, 0, V.oxygen.max);
   Core.vitals.water  = clamp(Core.vitals.water  - V.water.consume*dayFrac, 0, V.water.max);
   Core.vitals.food   = clamp(Core.vitals.food   - V.food.consume *dayFrac, 0, V.food.max);
-  Core.vitals.fatigue= clamp(Core.vitals.fatigue + V.fatigue.rise*dayFrac, 0, V.fatigue.max);
+  // M5-6 交互疲劳：交互期间按 6.25%/游戏小时 快速累积（+被动基准）
+  Core.vitals.fatigue= clamp(Core.vitals.fatigue + (INTERACT.fatiguePerHour + V.fatigue.rise)*(mins/60), 0, V.fatigue.max);
 }
 
 // 执行舱内交互：饮水/进食（M5-5 带时长）/无人机操控屏
@@ -212,6 +213,7 @@ function doPodAction(key){
     Core.vitals.water = clamp(Core.vitals.water + V.water.drinkRecovery, 0, V.water.max);
     pixelBurst(scene, scene.player.x, scene.player.y, { n:8, colors:[0x74c0fc,0xa5d8ff], up:true, spread:60, depth:18 });
     toast(`💧 饮水 ${INTERACT.drinkMin} 分钟，水分 +${V.water.drinkRecovery}`);
+    logEvent('💧', '饮水', `消耗仓库水 ${V.water.drinkCost} kg，水分 +${V.water.drinkRecovery}`, `耗时 ${INTERACT.drinkMin} 分钟`);
   } else if(key==='eat'){
     if((Core.resources.organics||0) < V.food.eatCost){ toast('⚠ 没有有机物，先采集或造【作物舱】'); return; }
     advanceInteractionTime(INTERACT.eatMin);            // M5-5 交互 10 分钟
@@ -219,6 +221,7 @@ function doPodAction(key){
     Core.vitals.food = clamp(Core.vitals.food + V.food.eatRecovery, 0, V.food.max);
     pixelBurst(scene, scene.player.x, scene.player.y, { n:8, colors:[0xffce6b,0xffa94d], up:true, spread:60, depth:18 });
     toast(`🍖 进食 ${INTERACT.eatMin} 分钟，饱食度 +${V.food.eatRecovery}`);
+    logEvent('🍖', '进食', `消耗有机物 ${V.food.eatCost} kg，饱食度 +${V.food.eatRecovery}`, `耗时 ${INTERACT.eatMin} 分钟`);
   } else if(key==='drone'){
     // M5-5 无人机操控屏：远程操控采集，临时提升无人采集机效率
     if(Core.robotCtrlT>0){ toast(`🖥 已处于远程操控状态，采集机效率 ${(DRONE_CTRL.ctrlEff*100).toFixed(0)}%`); return; }
@@ -226,6 +229,7 @@ function doPodAction(key){
     Core.robotCtrlT = DRONE_CTRL.ctrlSec;
     pixelBurst(scene, scene.player.x, scene.player.y, { n:12, colors:[0x58c4ff,0x9b8cff], up:true, spread:80, depth:18 });
     toast(`🖥 远程操控无人采集机 ${(DRONE_CTRL.ctrlSec/60).toFixed(0)} 分钟，采集效率升至 ${(DRONE_CTRL.ctrlEff*100).toFixed(0)}%（自动仅 x${DRONE_CTRL.autoEff}）`);
+    logEvent('🖥', '远程操控采集', `无人采集机效率提升至 ${(DRONE_CTRL.ctrlEff*100).toFixed(0)}%`, `持续 ${(DRONE_CTRL.ctrlSec/60).toFixed(0)} 分钟`);
   }
 }
 
@@ -242,7 +246,8 @@ function interactBuild(id){
   const inCab=isInCabin(scene.player.x, scene.player.y);
   // 预测这项设施的本小时消耗（按 O2 出舱耗 / 水食恒耗 粗略估计，含疲劳)
   const o2 = (inCab? V.oxygen.inRecover : -V.oxygen.outConsume)*hd;
-  const wat = -V.water.consume*hd, food=-V.food.consume*hd, fat=V.fatigue.rise*hd;
+  const wat = -V.water.consume*hd, food=-V.food.consume*hd;
+  const fat = INTERACT.fatiguePerHour*hour + V.fatigue.rise*hd;   // M5-6 建造疲劳：按 6.25%/游戏小时
   const nO2=Core.vitals.oxygen+o2, nWa=Core.vitals.water+wat, nFo=Core.vitals.food+food, nFa=Core.vitals.fatigue+fat;
   if( nO2 <= V.oxygen.max*BUILD_CFG.dangerMargin || nWa <= V.water.max*BUILD_CFG.dangerMargin
     || nFo <= V.food.max*BUILD_CFG.dangerMargin || nFa >= V.fatigue.max*(1-BUILD_CFG.dangerMargin) ){
@@ -264,6 +269,8 @@ function interactBuild(id){
     delete scene._pendingBuilds[id];
     if(inst.key==='robot'){ Core.robots=Math.min(Core.robots+1, ROBOT_MAX); }
     toast(`✅ ${FACILITIES[inst.key].name} 施工完成！`);
+    logEvent('🏗', `设施建成：${FACILITIES[inst.key].name}`,
+      `在坐标(${inst.gx},${inst.gy})完成施工`, `已投入使用`);
     try{
       const c=SimGrid.toWorld(inst.gx, inst.gy);
       pixelBurst(scene, c.x+(inst.w-1)*SimGrid.CELL/2, c.y+(inst.h-1)*SimGrid.CELL/2,
@@ -947,9 +954,13 @@ class PlayScene extends Phaser.Scene {
       const w=rollWeather();
       const changed = Core.weather.key !== w.key;
       Core.weather.key=w.key; Core.weather.remain=w.dur;
-      if(changed) toast(changed && w.key!=='clear'
-        ? `⛅ 天气：${w.name} — ${w.desc}`
-        : '🌤 天空放晴，日照恢复');
+      if(changed){
+        logEvent(w.key==='clear'?'🌤':'⛅', `天气：${w.name}`,
+          w.desc, changed && w.key!=='clear' ? '日照变化' : '天空放晴');
+        toast(changed && w.key!=='clear'
+          ? `⛅ 天气：${w.name} — ${w.desc}`
+          : '🌤 天空放晴，日照恢复');
+      }
     }
     // ===== M5-5 风速演化：单位 m/s。每 changeSec(5 分钟=300 现实秒) 刷新一次，档位随风速天气 =====
     {
@@ -1683,6 +1694,8 @@ function gatherPoint(scene, spr){
   // M3-5：引导目标：手动采集标记
   Core.everGathered = true;
   toast(`采集到 ${type==='metal'?'金属':'有机物'} ${amt.toFixed(0)} kg · 耗时 ${INTERACT.gatherMin} 分钟`);
+  logEvent(type==='metal'?'🪙':'🌿', `采集${type==='metal'?'金属':'有机物'}`,
+    `收获 ${amt.toFixed(0)} kg`, `耗时 ${INTERACT.gatherMin} 分钟`);
   // M5-3：采集后进入"劳作"状态几秒，水分/饱食按×2 消耗
   if(scene && scene.add) scene._gatherWorkT = 6;
   // M4-4：采集瞬间像素粒子升腾（金属银蓝 / 有机物草绿）
@@ -1736,19 +1749,28 @@ function renderHudStats(){
   // 次级（温度/舒适/精神）
   const v=Core.vitals;
   $('astroSub').textContent=`温度 ${(v.temperature||0).toFixed(0)}° · 舒适 ${(v.comfort||0).toFixed(0)}% · 精神 ${(v.mental||0).toFixed(0)}%`;
-  // 当前行星 / 时间（挂在宇航员面板下方）+ M5-5 风速(单位 m/s)
+  // M5-6 时间独立为圆盘 UI；宇航员面板下方仅保留行星/相位/风速
   const w=weatherObs();
-  $('astroMeta').innerHTML=`🪐 ${Core.planet?Core.planet.name:'—'} · ${phaseIcon()}${phaseNameNow()} · ${fmtGameClock()}<br>🍃 风速 ${Core.wind!=null?Core.wind.toFixed(1):'0'} m/s${w?` · ${w.name}`:''}`;
+  $('astroMeta').innerHTML=`🪐 ${Core.planet?Core.planet.name:'—'} · ${phaseIcon()}${phaseNameNow()}<br>🍃 风速 ${Core.wind!=null?Core.wind.toFixed(1):'0'} m/s${w?` · ${w.name}`:''}`;
+  renderClock();
 }
 
-// M5-4 游戏钟表：1 天 = 24 相位(=24 游戏小时)，跳动以相位 tick 为最小刻度
-function fmtGameClock(){
-  const hrPerDay=24;
-  const hours = ((Core.time % DAY_SEC) / DAY_SEC) * hrPerDay;   // 天内小时(浮点)
-  const hh = Math.floor(hours);
-  const mm = Math.floor((hours - hh) * 60);
+// M5-6 独立时间圆盘：背景色指示昼夜相位，指针旋转指示时刻，下方显示具体时间
+function renderClock(){
+  const dial=$('clockDial'), wrap=$('clockHandWrap'), txt=$('clockText');
+  if(!dial || !wrap || !txt) return;
+  const phase=phaseNameNow();
+  const col = phase==='dawn'  ? '#8f7fd0'
+            : phase==='day'   ? '#58b8ff'
+            : phase==='dusk'  ? '#ff8f3d'
+            : '#1e2a5e';                 // night 深蓝
+  dial.style.background = col;
+  const frac=(Core.time%DAY_SEC)/DAY_SEC;
+  wrap.style.transform = 'rotate('+(frac*360)+'deg)';
+  const hours=((Core.time%DAY_SEC)/DAY_SEC)*24;
+  const hh=Math.floor(hours), mm=Math.floor((hours-hh)*60);
   const pad=n=>String(n).padStart(2,'0');
-  return `⏰ 第${Core.day}天 ${pad(hh)}:${pad(mm)}`;
+  txt.textContent=`第 ${Core.day} 天 ${pad(hh)}:${pad(mm)}`;
 }
 
 function statHelp(k){
@@ -1780,21 +1802,22 @@ function renderBuildResTop(){
     <span>🗓 <b>第 ${Core.day} 天</b> · ${phaseIcon()}${phaseNameNow()}</span>`;
 }
 
-// M5-3 资源显示（直角框，不显示容量——仓库无限）
+// M5-3 资源显示（直角框，不显示容量——仓库无限）；M5-6 加单位显示
 const RES_KEYS=[
-  ['metal','🟤','金属'],['organics','🌿','有机物'],['water','💧','水'],
-  ['oxygen','🫁','氧·cm³'],['food','🍖','食物'],['energy','⚡','能量'],['fuel','⛽','燃料'],
+  ['metal','🟤','金属','kg'],['organics','🌿','有机物','kg'],['water','💧','水','kg'],
+  ['oxygen','🫁','氧','cm³'],['food','🍖','食物','kJ'],['energy','⚡','能量','kWh'],['fuel','⛽','燃料','kg'],
 ];
 function renderHudResources(){
   const box=$('resContent'); if(!box) return;
   if(!box.children.length){
-    for(const [k,em,lb] of RES_KEYS){
+    for(const [k,em,lb,unit] of RES_KEYS){
       const row=document.createElement('div'); row.className='res-line'; row.dataset.r=k;
-      row.innerHTML=`<span>${em} ${lb}</span><b></b>`;
+      row.innerHTML=`<span>${em} ${lb}</span><b></b><em class="res-unit"></em>`;
+      row.querySelector('.res-unit').textContent=unit;
       box.appendChild(row);
     }
   }
-  for(const [k,em,lb] of RES_KEYS){
+  for(const [k,em,lb,unit] of RES_KEYS){
     const row=box.querySelector(`[data-r="${k}"]`); if(!row) continue;
     const v=Core.resources[k]||0;
     row.querySelector('b').textContent = fmtStockVal(k, v);
@@ -2073,10 +2096,13 @@ function refreshPlayRender(){
   if(!game) return;
   const scene=game.scene.getScene('Play');
   if(!scene||!scene.facilities) return;
+  // M5-5 修复：清掉旧施工脚手架图形（此前未销毁导致黄色待建纹理残留）
+  if(scene._scaffoldGfx){ for(const g of scene._scaffoldGfx){ if(g) g.destroy(); } scene._scaffoldGfx=[]; }
   for(const k in scene.facilities){ scene.facilities[k].destroy(); }
   scene.facilities={};
   // 重建已建设施 + 施工脚手架（M5-4 多台）
   const CELL=SimGrid.CELL;
+  scene._scaffoldGfx = scene._scaffoldGfx||[];
   for(const k in Core.buildings){
     for(const b of buildsOf(k)){
       const f=FACILITIES[k]; if(!f) continue;
@@ -2091,10 +2117,11 @@ function refreshPlayRender(){
         if((b.level||1)>1) scene.add.text(cx, cy-h/2-12,'Lv.'+b.level,
           {fontSize:'11px',color:'#ffd43b',fontFamily:'inherit'}).setOrigin(0.5).setDepth(6);
       } else {
-        // 施工脚手架（未建成）
+        // 施工脚手架（未建成）—— 登记到 _scaffoldGfx 供下次刷新销毁
         const fs=scene.add.graphics().setDepth(5);
         fs.fillStyle(0xffd43b,0.22).fillRect(cx-w*CELL/2, cy-h*CELL/2, w*CELL, h*CELL);
         fs.lineStyle(1.5,0xffd43b,0.7).strokeRect(cx-w*CELL/2, cy-h*CELL/2, w*CELL, h*CELL);
+        scene._scaffoldGfx.push(fs);
         scene.add.text(cx, cy-4, '🔨 '+(Math.floor((b.prog||0)*100))+'%',
           {fontSize:'15px',color:'#ffd43b',fontFamily:'inherit'}).setOrigin(0.5).setDepth(6);
       }
@@ -2503,6 +2530,9 @@ function serializeSave(){
       signalTower:Core.signalTower||0,
     },
     eventCd: Object.assign({}, EVENT_CD),
+    eventLog: Core.eventLog || [],
+    wind: Core.wind!=null?Core.wind:2.0, windT: Core.windT!=null?Core.windT:WIND_CFG.changeSec,
+    robotCtrlT: Core.robotCtrlT||0,
   };
 }
 function saveGame(){   // 自动存档（静默，失败仅告警不断玩）
@@ -2573,6 +2603,10 @@ function restoreSession(d){
   Core.robotDowntimeUnits=f.robotDowntimeUnits||0; Core.robotDowntime=f.robotDowntime||0;
   Core.robotGlobalDebuff=(f.robotGlobalDebuff!=null)?f.robotGlobalDebuff:1; Core.cropBuff=(f.cropBuff!=null)?f.cropBuff:1;
   Core.signalTower=f.signalTower||0;
+  Core.eventLog = Array.isArray(d.eventLog)? d.eventLog : [];
+  Core.wind = (d.wind!=null)? d.wind : 2.0;
+  Core.windT = (d.windT!=null)? d.windT : WIND_CFG.changeSec;
+  Core.robotCtrlT = d.robotCtrlT||0;
   for(const k in EVENT_CD) delete EVENT_CD[k];
   if(d.eventCd) Object.assign(EVENT_CD, d.eventCd);
   Core.cargoManifest=null;
@@ -3489,6 +3523,20 @@ function presentEvent(ev, opt){
   ov.classList.remove('hidden');
 }
 
+// M5-6 统一事件日志：记录事件与对应时间(第X天 HH:MM)，环形容量由 EVENT_RULE.logCap 控制
+function logEvent(emoji, title, desc, result, picked){
+  Core.eventLog = Core.eventLog || [];
+  const hours = ((Core.time % DAY_SEC) / DAY_SEC) * 24;
+  const pad=n=>String(n).padStart(2,'0');
+  Core.eventLog.unshift({
+    day: Core.day,
+    time: `${pad(Math.floor(hours))}:${pad(Math.floor((hours%1)*60))}`,
+    planet: Core.planet ? Core.planet.name : '—',
+    emoji: emoji||'📜', title: title||'记录',
+    desc: desc||'', result: result||'', picked: picked||'',
+  });
+  if(Core.eventLog.length > EVENT_RULE.logCap) Core.eventLog.pop();
+}
 // 玩家选了一个选项
 function resolveEventChoice(idx, opt){
   const ev = Core._pendingEvent; if(!ev){ _eventLock=false; return; }
@@ -3499,15 +3547,9 @@ function resolveEventChoice(idx, opt){
   if(ev.mandatory){ const s = applyEffect(ev.mandatory, ctx); if(s) parts.push(s); }
   // choice
   if(ch && ch.effect){ const s = applyEffect(ch.effect, ctx); if(s) parts.push(s); }
-  // 写入日志
-  Core.eventLog = Core.eventLog || [];
-  Core.eventLog.unshift({
-    day: Core.day, planet: Core.planet.name,
-    emoji: ev.emoji, title: ev.title,
-    desc: ev.desc, picked: (ch?`${String.fromCharCode(65+idx)}. ${ch.label}`:'—'),
-    result: parts.join('；')||'无变化',
-  });
-  if(Core.eventLog.length > EVENT_RULE.logCap) Core.eventLog.pop();
+  // 写入日志（M5-6：含时间戳与所选选项）
+  logEvent(ev.emoji, ev.title, ev.desc, parts.join('；')||'无变化',
+    ch ? `${String.fromCharCode(65+idx)}. ${ch.label}` : '—');
 
   // 冷却
   EVENT_CD[ev.id] = (ev.cooldown!=null)? ev.cooldown : 2;
@@ -3542,8 +3584,9 @@ function openEventLog(){
       <div style="display:flex;align-items:center;gap:8px;margin-bottom:4px">
         <span style="font-size:22px">${log.emoji||'📜'}</span>
         <div style="flex:1">
-          <div style="font-weight:bold;font-size:14px">${log.title} <span style="color:var(--ink-dim);font-weight:400;font-size:12px;margin-left:6px">第 ${log.day} 天 · ${log.planet}</span></div>
-          <div style="font-size:12px;color:var(--accent);margin-top:2px">选择：${log.picked}</div>
+          <div style="font-weight:bold;font-size:14px">${log.title}
+            <span style="color:var(--ink-dim);font-weight:400;font-size:12px;margin-left:6px">第 ${log.day} 天 ${log.time||''} · ${log.planet}</span></div>
+          ${log.picked?`<div style="font-size:12px;color:var(--accent);margin-top:2px">选择：${log.picked}</div>`:''}
         </div>
       </div>
       <p style="margin:6px 0 4px;font-size:13px;color:#d6ddff;line-height:1.5">${log.desc}</p>
