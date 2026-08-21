@@ -17,8 +17,9 @@
   };
 
   // ---- 起始档位（逃生舱开局，Design §9.2 偏紧）----
+  // M4-1 前难后易：收紧初始生命缓冲 → 无基建仅能撑约 3~4 个游戏天；建出净水/氧站后迅速回稳（求生期→舒适期）
   const START = {
-    life:   { oxygen: 18, water: 12, food: 9000, temperature: 60, fatigue: 0, mental: 0, comfort: 50 },
+    life:   { oxygen: 5, water: 4, food: 4000, temperature: 60, fatigue: 0, mental: 0, comfort: 50 },
     stocks: { metal: 600, organics: 400, rawWater: 12, pureWater: 6,
               liquidO2: 15, food: 7000, fuel: 120, hydrogen: 0, rareOre: 0, propellant: 0 },
     grid:   { batteryCap: 300, batteryIgnite: 300, originRange: 400 },

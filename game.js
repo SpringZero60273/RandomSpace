@@ -42,6 +42,7 @@ const ROBOT_BONUS = _cfg("facilities", (d) => d.robotBonus);  // M3-1 富集点�
 
 const VITALS_DEF = _cfg("life", (d) => d.vitals);
 const ROBOT_MAX = _cfg("facilities", (d) => d.grade.robotMax);
+const START_LIFE = _cfg("balance", (d) => d.start.life);   // M4-1 起始生命缓冲（前难后易）
 
 /* 手动采集数值（M1-2，Design §5.4-Lv.0） */
 const GATHER = _cfg("collect", (d) => d.manual);
@@ -137,7 +138,7 @@ const Core = {
   star:null,                        // M2-4 宿恒星（含 mass/solarMult）
   visitedPlanets:new Set(),         // 已访问
   resources:{ metal:600, organics:400, energy:20, fuel:120, water:6, oxygen:15, food:7000, silicon:0, siliconFuel:0 },
-  vitals:{ oxygen:18, water:12, food:9000, fatigue:0, mental:0, temperature:60, comfort:50 },
+  vitals:Object.assign({}, START_LIFE),   // M4-1 前难后易：起始生命缓冲来自数据层
   buildings:{},                     // key -> { level, built, gx, gy, w, h }
   planetStash:{},                   // M2-3 各星球分片快照 { name -> { buildings, resources } }
   cargoManifest:null,               // M2-3 当前装载清单临时状态 { target, loads:{key->amount} }
@@ -706,10 +707,11 @@ class PlayScene extends Phaser.Scene {
 
 
     // ===== 生命指标：设施产出直接回补，超出消耗则上涨，不足则下跌 =====
+    // M4-1：基础每日消耗改为读数据层 VITALS_DEF[*].daily（替换原硬编码 0.25/0.20/260）
     const V=VITALS_DEF;
-    Core.vitals.oxygen += (oxyProd - 0.25) * dayRate;   // 产氧供给 - 基础呼吸 0.25kg/天
-    Core.vitals.water  += (watProd - 0.20) * dayRate;   // 产水供给 - 基础饮耗 0.20kg/天
-    Core.vitals.food   += (fooProd - 260) * dayRate;    // 产能供给 - 基础热耗 260kJ/天
+    Core.vitals.oxygen += (oxyProd - V.oxygen.daily) * dayRate;
+    Core.vitals.water  += (watProd - V.water.daily)  * dayRate;
+    Core.vitals.food   += (fooProd - V.food.daily)   * dayRate;
     // M2-2 舒适度反哺：舒适越高，疲劳上升越慢（疲劳 = 基础×舒适系数）
     const comfortK = clamp(1.25 - Core.vitals.comfort/100*0.6, 0.65, 1.25);
     Core.vitals.fatigue+= V.fatigue.tick * dayRate * gravityFactor() * comfortK;
@@ -1730,7 +1732,7 @@ function restartGame(){
   // M3-4：按选中的难度预设重建四维
   rebuildGalaxyFromDiff();
   Core.resources={ metal:600, organics:400, energy:20, fuel:120, water:6, oxygen:15, food:7000, silicon:0, siliconFuel:0 };
-  Core.vitals={ oxygen:18, water:12, food:9000, fatigue:0, mental:0, temperature:60, comfort:50 };
+  Core.vitals=Object.assign({}, START_LIFE);   // M4-1 起始生命缓冲来自数据层
   Core.buildings={}; Core.robots=3; Core.visitedPlanets.clear();
   Core.planetStash={}; Core.cargoManifest=null;  // M2-3 分片/装载复位
   Core.starmap={ stage:-1, finished:false };      // M4-2 星门状态机：-1 未启动，0/1/2 阶段，finish=已点火
