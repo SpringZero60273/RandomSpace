@@ -73,14 +73,33 @@
     batteryCap: 300,     // 蓄电池容量上限
   };
 
-  // ---- 天气事件表（M2-1，Design §4.3）----
+  // ---- 天气事件表（M2-1，Design §4.3；M5-4 增雨/雪 + 风速）----
+  // wind: 风速档位（用于风力发电机产出系数），clear 微风 / 阴云弱风 / 雷暴强风 / 沙暴烈风
   const WEATHER = {
     pool: [
-      { key:'clear',    name:'晴空', solar:1.0, dur:tauSecOfGameHr(2),  prob:0.50, desc:'万里无云，日照充足。' },
-      { key:'overcast', name:'阴云', solar:0.55,dur:tauSecOfGameHr(2),  prob:0.26, desc:'云层厚积，日照减弱。' },
-      { key:'sand',     name:'沙暴', solar:0.35,dur:tauSecOfGameHr(1.5),prob:0.18, desc:'尘沙蔽日，发电骤降。' },
-      { key:'storm',    name:'雷暴', solar:0.20,dur:tauSecOfGameHr(1),  prob:0.06, desc:'电闪雷鸣，几乎不见天日。' },
+      { key:'clear',    name:'晴空',   solar:1.0, dur:tauSecOfGameHr(2),   prob:0.40, wind:1.0, desc:'万里无云，日照充足。' },
+      { key:'overcast', name:'阴云',   solar:0.55,dur:tauSecOfGameHr(2),   prob:0.26, wind:1.2, desc:'云层厚积，日照减弱。' },
+      { key:'sand',     name:'沙暴',   solar:0.35,dur:tauSecOfGameHr(1.5),prob:0.13, wind:3.2, desc:'尘沙蔽日，发电骤降、风力强劲。' },
+      { key:'storm',    name:'雷暴',   solar:0.20,dur:tauSecOfGameHr(1),  prob:0.09, wind:2.2, desc:'电闪雷鸣，几乎不见天日。' },
+      { key:'rain',     name:'雨天',   solar:0.45,dur:tauSecOfGameHr(1.5),prob:0.08, wind:1.5, desc:'细雨绵绵，地面泛起水花。' },
+      { key:'blizzard', name:'暴风雪', solar:0.15,dur:tauSecOfGameHr(1),  prob:0.04, wind:3.0, desc:'寒风卷雪，能见度骤降。' },
     ],
+  };
+
+  // M5-4 风力发电：风速基准 + 随风速变动的随机扰动幅度（供 game.js 计算 wind 系数）
+  const WIND = {
+    base: 1.0,          // 基础风速系数
+    jitter: 0.35,       // 每帧随机扰动幅度（风速在 weather.wind ± jitter 内浮动）
+  };
+
+  // M5-4 建造系统：交互式施工（宇航员逐次交互）与设施多台/升级上限
+  const BUILD = {
+    interactProgress: 0.1,   // 每次建造交互提升 10% 进度
+    interactCount: 10,       // 10 次建成本设施
+    interactHour: 1,         // 每次交互耗时 1 游戏小时
+    dangerMargin: 0.12,      // 生命体征剩余 12% 视为危险，禁止交互
+    maxInstances: 5,         // 每种设施最多 5 台
+    maxLevel: 5,             // 每台最高 5 级（与 GRADE.maxLevel 一致）
   };
 
   function tauSecOfGameHr(h){ return TIME.dayRealSeconds * (h / 24); }
@@ -106,12 +125,14 @@
     winDelay: 1600,
   };
 
-  // ---- 舱室（初始家园：墙壁 + 出入口 + 内部交互点）----
+  // ---- 舱室（初始家园：墙壁 + 出入口双门缓冲室 + 内部交互点）----
   const STATION = {
     w: 360, h: 250,          // 舱室矩形尺寸（像素，基点=舱中心 BASE_R）
-    doorW: 120,              // 出入口（缓冲室）缺口宽度
+    doorW: 120,              // 出入口（气闸缓冲室）缺口宽度
+    airlockH: 72,            // 出入口外挂的小型"气闸缓冲室"（双层门）深度
     podUseRange: 90,         // 距交互点多大判定"可交互"
     podSpeedMult: 0.5,       // 舱内行走减速（营造"室内"感）
+    wallTh: 12,              // 墙体厚度（视觉与碰撞）
     // 舱内三处交互点（相对舱中心偏移）
     pods: {
       drink: { emoji:'💧', name:'饮水机',   x:-105, y:60,
@@ -133,6 +154,8 @@
     grid: GRID,
     power: POWER,
     weather: WEATHER,
+    wind: WIND,
+    build: BUILD,
     starmap: STARMAP,
     station: STATION,
   });

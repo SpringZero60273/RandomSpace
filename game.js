@@ -48,11 +48,42 @@ const VITALS_DEF = _cfg("life", (d) => d.vitals);
 const ROBOT_MAX = _cfg("facilities", (d) => d.grade.robotMax);
 const START_LIFE = _cfg("balance", (d) => d.start.life);   // M4-1 起始生命缓冲（前难后易）
 const STATION = _cfg("balance", (d) => d.station);          // M5-3 舱室几何与交互点
+const WIND_CFG = _cfg("balance", (d) => d.wind);            // M5-4 风速参数
+const BUILD_CFG = _cfg("balance", (d) => d.build);          // M5-4 建造系统(交互施工/多台/升级)
+/* M5-4 设施多台：返回某类型的实例数组（兼容旧单实例对象），供 Core.lvl/eff/遍历使用 */
+function buildsOf(k){
+  const arr=Core.buildings[k];
+  if(!arr) return [];
+  return Array.isArray(arr) ? arr : [arr];
+}
+// M5-4 已建成设施总台数
+function sumInstances(){
+  let n=0;
+  for(const k in Core.buildings){ for(const b of buildsOf(k)) if(b&&b.built) n++; }
+  return n;
+}
+/* 单事件冷却表：提前以 var 提升声明，避免 boot 期自动存档访问 EVENT_CD 触发 TDZ */
+var EVENT_CD = {};
 
-/* 是否"在舱室内"：处于舱室矩形内即视为室内（免氧耗/减速）
+/* 手动墙体碰撞（M5-4 修复穿墙）：玩家命中墙体矩形则返回 true（阻止进入该点） */
+function resolveWallCollision(scene, px, py){
+  const R=8;   // 玩家碰撞半径（贴合 setCircle 视觉）
+  for(const w of (scene._wallBodies||[])){
+    // 墙体矩形（Phaser Rectangle 有 x/y/width/height，原点居中）
+    const hw=w.width/2, hh=w.height/2;
+    const minX=w.x-hw-R, maxX=w.x+hw+R, minY=w.y-hh-R, maxY=w.y+hh+R;
+    if(px>minX && px<maxX && py>minY && py<maxY) return true;
+  }
+  return false;
+}
+
+/* 是否"在舱室内"：处于主舱矩形 或 出入口气闸缓冲室 内即视为室内（免氧耗/减速）
  * 舱室中心=基地原点 BASE_R */
 function isInCabin(wx, wy){
-  return Math.abs(wx-BASE_R) <= STATION.w/2 && Math.abs(wy-BASE_R) <= STATION.h/2;
+  if(Math.abs(wx-BASE_R)<=STATION.w/2 && Math.abs(wy-BASE_R)<=STATION.h/2) return true;
+  // 出入口外挂的小型"气闸缓冲室"
+  const ax=BASE_R, ay=BASE_R+STATION.h/2+STATION.airlockH/2;
+  return Math.abs(wx-ax)<=STATION.doorW/2 && Math.abs(wy-ay)<=STATION.airlockH/2;
 }
 // 舱室交互点世界坐标（相对舱中心偏移）
 function podPos(key){
@@ -74,6 +105,68 @@ function planetBiome(p){
 }
 function planetLandable(p){ return !p || planetBiome(p)!=='gas'; }
 
+/* M5-3 像素风格地表：二维 value noise（平滑插值 + 无缝平铺）
+ * 返回函数 (x,y) → [0,1] 连续噪声值，用于决定结晶颜色（草地/泥土等） */
+function makeValueNoise(seed){
+  const size=128, grid=new Float32Array(size*size);
+  let s=seed>>>0;
+  const rnd=()=>{ s=(s*16807)%2147483647; return s/2147483647; };
+  for(let i=0;i<grid.length;i++) grid[i]=rnd();
+  const lerp=(a,b,t)=>a+(b-a)*t, smooth=t=>t*t*(3-2*t);
+  const at=(x,y)=>grid[((x%size)+size)%size + ((y%size)+size)%size*size];
+  return function(x,y){
+    const xi=Math.floor(x), yi=Math.floor(y), xf=x-xi, yf=y-yi;
+    const sx=smooth(xf), sy=smooth(yf);
+    return lerp(lerp(at(xi,yi),at(xi+1,yi),sx), lerp(at(xi,yi+1),at(xi+1,yi+1),sy), sy);
+  };
+}
+// 用噪声把 0..1 值分段成"表地块色阶"（草↔泥 过渡）
+function groundBlock(bio, v, d, cx, cy){
+  // v=低频主地块（grass 决定草/泥），d=高频细节决定明暗；cx/cy 为全局像素坐标
+  // 舱室矩形（中心 BASE_R，半宽半高+边沿余量）内 → 铺夯实地坪色
+  const nearBase = Math.abs(cx-BASE_R)<=STATION.w/2+24 && Math.abs(cy-BASE_R)<=STATION.h/2+24;
+  if(bio==='grass'){
+    if(nearBase) return [0x8a6a3b,0xa57c4f][d<0.5?0:1];          // 舱室地坪
+    if(v<0.30){ const c=[0x7a5230,0x9a6b3f,0xb0865a]; return c[Math.floor(d*3)%3]; }  // 裸露泥土
+    const c=[0x2b8a3e,0x2f9e44,0x37b24d,0x40c057,0x51cf66];      // 草地色阶
+    return c[Math.floor(d*5)%5];
+  }
+  if(bio==='desert'){ const c=[0xe0c07a,0xedd4a0,0xd9b26b]; return c[Math.floor(d*3)%3]; }
+  if(bio==='snow'){   const c=[0xdce6f5,0xffffff,0xc3d4ec]; return c[Math.floor(d*3)%3]; }
+  const c=[0x5a6a7a,0x6b7b8c,0x778899]; return c[Math.floor(d*3)%3];
+}
+
+/* M5-3 像素地块贴图：以建筑网格为"大方块"，每大方块内部再细分 16×16 微块着色。
+ * 生成一张离屏 Canvas 作为 Phaser 纹理，再以单个贴图 sprite 平铺，避免上万矩形拖慢渲染。 */
+function layoutPixelGround(scene, bio, seed){
+  const CELL = (window.SimGrid && SimGrid.CELL) ? SimGrid.CELL : 70;  // 建筑网格边长
+  const SUB = 16;                    // 每个建筑网格大方块内细分 16×16 像素微块
+  const ms = CELL / SUB;             // 微块世界边长(≈4.375px)
+  const wc = Math.ceil(WORLD_W / ms), hc = Math.ceil(WORLD_H / ms);   // 画布微块数
+  const cv = document.createElement('canvas'); cv.width = wc; cv.height = hc;
+  const ctx = cv.getContext('2d');
+  const nV = makeValueNoise(seed), nD = makeValueNoise(seed * 31 + 7);
+  const kBase = 1 / (CELL * 3);      // 低频主地块：约每 3 格（212px）一个草/泥档
+  const kDet  = 1 / (CELL * 0.55);   // 高频细节：单格内多档明暗
+  for (let my = 0; my < hc; my++) {
+    for (let mx = 0; mx < wc; mx++) {
+      const x = mx * ms, y = my * ms;              // 该微块的世界坐标（与建筑网格同原点）
+      const v = nV(x * kBase, y * kBase);
+      const d = nD(x * kDet + 3.1, y * kDet + 3.1);
+      const col = groundBlock(bio, v, d, x, y);
+      ctx.fillStyle = '#' + col.toString(16).padStart(6, '0');
+      ctx.fillRect(mx, my, 1, 1);
+    }
+  }
+  const key = 'ground_' + bio + '_' + seed;
+  if (scene.textures.exists(key)) scene.textures.remove(key);
+  const tex = scene.textures.addCanvas(key, cv);
+  tex.setFilter(Phaser.Textures.FilterMode.NEAREST);   // 像素风：微块边缘硬切不模糊
+  const t = scene.add.image(0, 0, key).setOrigin(0).setDepth(1);
+  t.setScale(WORLD_W / wc, WORLD_H / hc);              // 每微块放大为 ms 世界像素
+  t.setPosition(0, 0);
+}
+
 // 更新"靠近哪个舱内交互点"提示（节流调用）
 function updatePodHint(scene){
   let near=null, best=STATION.podUseRange;
@@ -85,7 +178,7 @@ function updatePodHint(scene){
   scene._nearPodKey = near;
   const el=$('podHint');
   if(el){
-    if(near){ el.style.display='block'; el.textContent = `${scene.pods[near].emoji} ${scene.pods[near].name} · 空格 = ${scene.pods[near].tip}`; }
+    if(near){ el.style.display='block'; el.textContent = `${scene.pods[near].emoji} ${scene.pods[near].name} · 点击 = ${scene.pods[near].tip}`; }
     else { el.style.display='none'; el.textContent=''; }
   }
 }
@@ -108,14 +201,63 @@ function doPodAction(key){
     pixelBurst(scene, scene.player.x, scene.player.y, { n:8, colors:[0xffce6b,0xffa94d], up:true, spread:60, depth:18 });
     toast(`🍖 吃过合成食物，饱食度 +${V.food.eatRecovery}`);
   } else if(key==='rest'){
-    if(Core.vitals.fatigue < 3){ toast('⚠ 你还不困'); return; }
-    Core.time += V.fatigue.sleepHours*60;            // 游戏内 8 小时
+    // M5-4 睡眠门槛：疲劳需高于 50% 才能入睡；所需床上时数按"8 小时回满=每小时回 12.5%"向上取整
+    const sleepHrPer100 = 8;                 // 8 小时清空 100% 疲劳
+    if(Core.vitals.fatigue <= 50){ toast(`⚠ 尚不疲惫（疲劳 ${Math.floor(Core.vitals.fatigue)}%≤50%），先活动一下再睡`); return; }
+    const needHr = Math.ceil( (Core.vitals.fatigue/100) * sleepHrPer100 );  // 向上取整所需游戏小时
+    Core.time += needHr*60;                  // 消耗 needHr 游戏小时
     Core.day = Math.floor(Core.time/DAY_SEC)+1;
     Core.vitals.fatigue = 0;
     Core.vitals.mental = Math.max(0, Core.vitals.mental-15);
     pixelBurst(scene, scene.player.x, scene.player.y, { n:10, colors:[0x9b8cff,0xb197fc], up:true, spread:70, depth:18 });
-    toast(`🛏 在床铺睡了一觉（游戏内 ${V.fatigue.sleepHours} 小时），疲劳清零`);
+    toast(`🛏 睡了一觉（${needHr} 小时），疲劳清零`);
   }
+}
+
+/* M5-4 建造交互：宇航员走近待施工设施，点击一次 = 进度+10%，耗时 1 游戏小时。
+ * 若本次交互会让生命体征跌入危险区，则禁止并警告。 */
+function interactBuild(id){
+  const scene=game && game.scene.getScene('Play');
+  if(!scene || !scene._pendingBuilds || !scene._pendingBuilds[id]) return;
+  const inst=scene._pendingBuilds[id];
+  if(inst.built){ delete scene._pendingBuilds[id]; return; }
+  // 危险预检：本次交互(1 游戏小时)后体征是否仍安全（氧/水/饱食/疲劳）
+  const V=VITALS_DEF, hour=BUILD_CFG.interactHour, hd=hour/24;   // 1 小时 = 1/24 天
+  const dangerTh=BUILD_CFG.dangerMargin;                          // 0.12 → 剩 12% 即危险
+  const inCab=isInCabin(scene.player.x, scene.player.y);
+  // 预测这项设施的本小时消耗（按 O2 出舱耗 / 水食恒耗 粗略估计，含疲劳)
+  const o2 = (inCab? V.oxygen.inRecover : -V.oxygen.outConsume)*hd;
+  const wat = -V.water.consume*hd, food=-V.food.consume*hd, fat=V.fatigue.rise*hd;
+  const nO2=Core.vitals.oxygen+o2, nWa=Core.vitals.water+wat, nFo=Core.vitals.food+food, nFa=Core.vitals.fatigue+fat;
+  if( nO2 <= V.oxygen.max*BUILD_CFG.dangerMargin || nWa <= V.water.max*BUILD_CFG.dangerMargin
+    || nFo <= V.food.max*BUILD_CFG.dangerMargin || nFa >= V.fatigue.max*(1-BUILD_CFG.dangerMargin) ){
+    toast(`⚠ 本次施工会让生命体征陷入危险，先休息/补水/进食再继续`);
+    return;
+  }
+  // 生效：消耗 1 游戏小时，体征按上述推进
+  Core.time += hour*60;
+  Core.day = Math.floor(Core.time/DAY_SEC)+1;
+  Core.vitals.oxygen = clamp(Core.vitals.oxygen + o2, 0, V.oxygen.max);
+  Core.vitals.water  = clamp(Core.vitals.water  + wat,0, V.water.max);
+  Core.vitals.food   = clamp(Core.vitals.food   + food,0,V.food.max);
+  Core.vitals.fatigue= clamp(Core.vitals.fatigue+ fat, 0,V.fatigue.max);
+  // 进度 +10%
+  inst.prog += BUILD_CFG.interactProgress;
+  inst.constructTime += hour*60;
+  if(inst.prog >= 1){
+    inst.built=true; inst.prog=1; inst.level=1;
+    delete scene._pendingBuilds[id];
+    if(inst.key==='robot'){ Core.robots=Math.min(Core.robots+1, ROBOT_MAX); }
+    toast(`✅ ${FACILITIES[inst.key].name} 施工完成！`);
+    try{
+      const c=SimGrid.toWorld(inst.gx, inst.gy);
+      pixelBurst(scene, c.x+(inst.w-1)*SimGrid.CELL/2, c.y+(inst.h-1)*SimGrid.CELL/2,
+        { n:14, colors:[0x6fe0a8,0x9befb6,0xffffff], up:true, spread:90, depth:30 });
+    }catch(e){}
+  } else {
+    toast(`🔨 ${FACILITIES[inst.key].name} 施工 ${(inst.prog*100).toFixed(0)}%（耗时 1 小时）`);
+  }
+  refreshPlayRender();
 }
 
 /* 手动采集数值（M1-2，Design §5.4-Lv.0） */
@@ -164,6 +306,25 @@ function rollWeather(){
   let r = Math.random(), acc = 0;
   for(const w of pool){ acc += w.prob; if(r < acc) return w; }
   return pool[0];
+}
+
+/* M5-3 昼夜光照：根据相位+天气返回叠加遮罩参数（MULTIPLY 混合） */
+function lightingParams(){
+  let color=0xffffff, a=0;
+  const ph=phaseNameNow();
+  if(ph==='dawn'){ color=0x4a3a7a; a=0.10; }      // 黎明：淡紫
+  else if(ph==='dusk'){ color=0x7a3012; a=0.20; } // 黄昏：橙红
+  else if(ph==='night'){ color=0x10245a; a=0.46; }// 黑夜：深蓝
+  const w=Core.weather && Core.weather.key;
+  if(w==='overcast'){ a+=0.05; }
+  else if(w==='sand'){ a+=0.10; color=0x6a4a1e; }
+  else if(w==='storm'){ a+=0.18; color=0x1a1a3a; }
+  return { color:color, alpha:Math.min(a,0.62) };
+}
+function updateLighting(scene){
+  if(!scene || !scene.lightOverlay) return;
+  const p=lightingParams();
+  scene.lightOverlay.setFillStyle(p.color, p.alpha);
 }
 
 /* 跃迁 / 燃料合成 数值 → 读平衡数据 */
@@ -222,6 +383,8 @@ const Core = {
    * idle=待命  flying=巡航  backToBase=返航  cooldown=冷却
    * tx/ty 为巡航目标点；记录已富集的资源点避免重复 */
   drone:{ state:'idle', tx:0, ty:0, cd:0, found:0, enriched:new Set() },
+  wind:1.0,                     // M5-4 当前风速系数（随风速变化，供风力发电机）
+  weather:null,                 // 当前天气 { key, remain }
   rng:12345,
   seed(planets){ this.planets=planets; },
 
@@ -233,18 +396,22 @@ const Core = {
     return clamp((d.max-this.vitals[k])/d.max*100,0,100); // max 型：越满越健康(显示剩余空间为安全度)
   },
 
-  // 设施有效等级（未建造为 0）
-  lvl(k){ return (this.buildings[k]&&this.buildings[k].built)?this.buildings[k].level:0; },
-  count(k){ return this.lvl(k); },
+  // 设施有效等级（多台合计，未建为 0；用于电耗/门槛/产出权重）
+  lvl(k){ let s=0; for(const u of buildsOf(k)) if(u&&u.built) s+=(u.level||0); return s; },
+  count(k){ let n=0; for(const u of buildsOf(k)) if(u&&u.built) n++; return n; },
 
-  // 设施实际每项产出 = base * 等级 * 1.5^(lvl-1)
+  // 设施实际每项产出 = Σ 各台 (base * 等级 * 1.5^(lvl-1))
   eff(k){
-    const L=this.lvl(k); if(!L) return {};
     const m=LV_MULT_EFF, base=FACILITIES[k].base, out={};
-    for(const p in base){
-      if(p==='cost'||!this.isRateKey(k,p)) continue;
-      out[p]= +(base[p] * L * Math.pow(m, L-1)).toFixed(2);
+    for(const u of buildsOf(k)){
+      if(!u||!u.built) continue;
+      const L=u.level||0; if(!L) continue;
+      for(const p in base){
+        if(p==='cost'||!this.isRateKey(k,p)) continue;
+        out[p]=(out[p]||0)+ base[p]*L*Math.pow(m,L-1);
+      }
     }
+    for(const p in out) out[p]=+(out[p].toFixed(2));
     return out;
   },
   isRateKey(k,p){
@@ -385,6 +552,32 @@ function makeTextures(scene, palette){
       grad.addColorStop(.5,'rgba(88,196,255,.45)');
       grad.addColorStop(1,'rgba(88,196,255,0)');
       ctx.fillStyle=grad; ctx.fillRect(0,0,64,64);
+      c.refresh();
+    }
+  }
+
+  // M5-4 天气粒子贴图：a) 小雨滴 b) 雪花 c) 沙尘
+  {
+    const c=scene.textures.createCanvas('rainTex',5,12);
+    if(c){ const x=c.getContext(); x.fillStyle='rgba(180,210,255,.9)'; x.fillRect(2,0,1,10); c.refresh(); }
+  }
+  {
+    const c=scene.textures.createCanvas('snowTex',8,8);
+    if(c){ const x=c.getContext(); x.fillStyle='#ffffff'; x.fillRect(3,3,2,2); c.refresh(); }
+  }
+  {
+    const c=scene.textures.createCanvas('sandTex',4,4);
+    if(c){ const x=c.getContext(); x.fillStyle='rgba(230,190,110,.85)'; x.fillRect(0,0,4,4); c.refresh(); }
+  }
+  // M5-4 云朵（软边缘，作地面影子 + 天空云层）
+  {
+    const c=scene.textures.createCanvas('cloudTex',128,64);
+    if(c){
+      const x=c.getContext();
+      x.globalCompositeOperation='source-over';
+      // 一团团椭圆叠成蓬松云
+      const g=()=>`rgba(30,40,60,${(Math.random()*0.5+0.5).toFixed(3)})`;
+      for(let i=0;i<8;i++){ x.fillStyle=g(); x.beginPath(); x.ellipse(20+Math.random()*90,20+Math.random()*26,16+Math.random()*22,9+Math.random()*10,0,0,Math.PI*2); x.fill(); }
       c.refresh();
     }
   }
@@ -604,13 +797,14 @@ class PlayScene extends Phaser.Scene {
     if(Core._picked){ Core.planet=Core._picked; Core._picked=null; }
     else if(!Core.planet){ Core.planet=START_PLANET; }
     if(!Core.visitedPlanets.has(Core.planet.name)) Core.visitedPlanets.add(Core.planet.name);
+    // M5-3 每次进入场景重掷地表噪声种子（同一星球重访地貌可再随机）
+    Core._sceneSeed = (Core._sceneSeed+137)%100000 + (Math.random()*10000|0);
 
     // ---- 世界容器（星球地面） ----
     this.worldLayer=scene.add.container(0,0);
     this._buildBackground();
     this._buildBase();
     this._buildResources();
-    this._buildCabin();
 
     // ---- 宇航员 ----
     scene.player=scene.add.image(BASE_R, BASE_R, 'astro');
@@ -618,6 +812,8 @@ class PlayScene extends Phaser.Scene {
     scene.physics.add.existing(scene.player);
     scene.player.body.setCircle(9, 15, 4);
     scene.playerSpeed=170;
+    // 舱室建于玩家物理体就绪后（墙体碰撞需绑定玩家 body）
+    this._buildCabin();
 
     // ---- 探索无人机精灵（M1-3） ----
     scene.droneSpr=scene.add.image(BASE_R, BASE_R, 'fectB').setScale(0.9).setDepth(19);
@@ -635,14 +831,22 @@ class PlayScene extends Phaser.Scene {
 
     // 按键
     scene.cursors=scene.input.keyboard.createCursorKeys();
-    scene.keys=scene.input.keyboard.addKeys('W,A,S,D,ESC');
-    scene.input.on('pointerup',()=>{ if(Core._placing) scene._clickJustPressed=true; });
+    scene.keys=scene.input.keyboard.addKeys('W,A,S,D,ESC,SPACE');
+    scene.input.on('pointerup',()=>{
+      // 建造落点：点击落座
+      if(Core._placing){ scene._clickJustPressed=true; return; }
+      // M5-4 舱内交互（饮水/进食/睡眠）+ 建造交互：走近交互点/待建位后点击触发
+      try{ scene._tryPointerInteract(); }catch(e){}
+    });
     // 机器人实例数组（避免原型共享跨场景残留）
     scene.robots=[];
     // M4-4 电力覆盖辉光圈 + 无人机尾迹节流
     scene._pwr=[]; scene._pwrT=0; scene._drfT=0;
     // M5-3 舱室交互：采集活动倍率计时 + 睡眠计时 + 当前可用交互点
     scene._gatherWorkT=0; scene._restT=0; scene._nearPodKey=null;
+    // M5-4 建造交互：待施工设施表 + 最近待建位
+    scene._pendingBuilds={}; scene._nearestPending=null;
+    Core._pending=null;   // { key, gx, gy, w, h, prog, instance } 当前放置后未建成
 
     hudShow();
     Core.running=true; Core.died=false; Core.won=false;
@@ -670,8 +874,16 @@ class PlayScene extends Phaser.Scene {
       // 舱内减速（营造室内感）
       const inCabinMov = isInCabin(scene.player.x, scene.player.y);
       const sp = scene.playerSpeed * (inCabinMov? STATION.podSpeedMult : 1);
-      scene.player.x+=vx/len*sp*d;
-      scene.player.y+=vy/len*sp*d;
+      // M5-4 手动墙体碰撞：直接位移动用 AABB 推回，避免直接写坐标绕过 arcade 碰撞
+      const nx = scene.player.x + vx/len*sp*d;
+      const ny = scene.player.y + vy/len*sp*d;
+      if(!resolveWallCollision(scene, nx, ny)){
+        scene.player.x=nx; scene.player.y=ny;
+      } else {
+        // 碰撞：尝试分离轴滑动（先 X 再 Y，保留沿墙滑动）
+        if(!resolveWallCollision(scene, nx, scene.player.y)) scene.player.x=nx;
+        if(!resolveWallCollision(scene, scene.player.x, ny)) scene.player.y=ny;
+      }
       // 世界边界
       scene.player.x=clamp(scene.player.x,30,WORLD_W-30);
       scene.player.y=clamp(scene.player.y,30,WORLD_H-30);
@@ -686,15 +898,11 @@ class PlayScene extends Phaser.Scene {
       scene._moveGhostTo(wx, wy);
       // Esc 取消
       if(scene._escJustPressed){ scene._escJustPressed=false; cancelPlaceHook(false); }
-      // 点击落座
+      // 点击落座 / 空格落座
       if(scene._clickJustPressed){ scene._clickJustPressed=false; confirmPlace(); }
+      else if(Phaser.Input.Keyboard.JustDown(scene.keys.SPACE)) confirmPlace();
     }
     if(Phaser.Input.Keyboard.JustDown(scene.keys.ESC)) scene._escJustPressed=true;
-    if(Phaser.Input.Keyboard.JustDown(Phaser.Input.Keyboard.KeyCodes.SPACE) && Core._placing) confirmPlace();
-    // M5-3 舱内交互：靠近交互点提示更新 + 空格触发
-    if(!Core._placing && Phaser.Input.Keyboard.JustDown(Phaser.Input.Keyboard.KeyCodes.SPACE) && scene._nearPodKey){
-      doPodAction(scene._nearPodKey);
-    }
 
     // ===== 实时逻辑更新（每天细分） =====
     // M2-1 统一时间基准：1 天 = DAY_SEC(1440) 游戏秒 ≈ 24 现实分钟，与 content/balancing 一致
@@ -714,6 +922,8 @@ class PlayScene extends Phaser.Scene {
       const b = planetSpecBadges(Core.planet).map(x=>x.emoji+'×'+x.mult.toFixed(1)).join(' ');
       scene.statusText.setText(`☀ ${Core.planet.name}${b?' · '+b:''} · ${phaseIcon()} ${phaseNameNow()} · ${w?w.name:'—'} · ${Math.round(Core.vitals.temperature)}°`);
     }
+    // ===== M5-3 昼夜光照：相位+天气叠加遮罩，每帧刷新（白天接近无色，夜/黄昏变暗）=====
+    updateLighting(scene);
 
     // ===== M2-1 天气状态机：剩余时间走完则重新掷天气（叠加影响日照） =====
     if(!Core.weather) Core.weather={ key:'clear', remain:0 };
@@ -726,6 +936,16 @@ class PlayScene extends Phaser.Scene {
         ? `⛅ 天气：${w.name} — ${w.desc}`
         : '🌤 天空放晴，日照恢复');
     }
+    // ===== M5-4 风速演化：随风速档位波动 + 轻微随机扰动（供风力发电机产出系数）=====
+    {
+      const wNow = WEATHER_C.pool.find(p=>p.key===Core.weather.key);
+      const target = wNow && wNow.wind!=null ? wNow.wind : 1.0;
+      // 向目标档位平滑逼近，叠加随机扰动，呈现"忽起忽落"的风
+      Core.wind = Core.wind + ((target - Core.wind)) * (d*0.6) + Math.sin(Core.time*0.06)*0.02 + (Math.random()-0.5)*0.06;
+      Core.wind = clamp(Core.wind, 0.2, Math.max(3.5, target));
+    }
+    // M5-4 云影 + 天气粒子（雨/雪/沙）
+    if(scene._updateWeatherFx) scene._updateWeatherFx(d);
 
     // ===== M1-5 无线电力网：重建覆盖源（主基地 + 各塔），计算设施是否带电 =====
     rebuildPowerSources();
@@ -876,7 +1096,12 @@ class PlayScene extends Phaser.Scene {
     if(_saveTick >= 30){ _saveTick = 0; if(Core.running && !Core.died && !Core.won) saveGame(); }
     // M5-3 舱内交互提示（节流 250ms）
     scene._podHintT = (scene._podHintT||0)+d;
-    if(scene._podHintT>=0.25){ scene._podHintT=0; updatePodHint(scene); }
+    if(scene._podHintT>=0.25){
+      scene._podHintT=0;
+      updatePodHint(scene);
+      // M5-4 同步寻"待施工设施"最近位（复用同一节流）
+      if(scene._findNearestPending) scene._findNearestPending();
+    }
     renderHudResources();
   }
 
@@ -904,26 +1129,86 @@ class PlayScene extends Phaser.Scene {
       scene.add.circle(CX,CY,430,S,0.5);
       scene.add.circle(CX,CY,250,0x2f9e44,0.35); // 岸上植被
     } else {
-      // 固体地表（圆盘基底）
-      scene.add.circle(CX,CY,1200,S,0.35);
-      scene.add.circle(CX,CY,900,SO,0.55);
-      scene.add.circle(CX,CY,640,SO,0.4);
-      // 坑洼 / 地表细节按生物群系着色
-      const cr = bio==='grass'?0x2f7a3c : bio==='desert'?0x8a5a2b : bio==='snow'?0xe7ecff : 0x000000;
-      if(cr){
-        for(let i=0;i<40;i++){
-          const x=rand(200,WORLD_W-200),y=rand(200,WORLD_H-200);
-          scene.add.circle(x,y,rand(6,22),cr, bio==='grass'?0.14:0.10);
-        }
-      }
-      if(bio==='grass'){ for(let i=0;i<70;i++) scene.add.rectangle(rand(0,WORLD_W),rand(0,WORLD_H),rand(4,12),rand(2,5),0x63e6be,0.5); }
-      else if(bio==='desert'){ for(let i=0;i<30;i++) scene.add.circle(rand(0,WORLD_W),rand(0,WORLD_H),rand(12,30),0xfab005,0.12); }
-      else if(bio==='snow'){ for(let i=0;i<60;i++){ const x=rand(0,WORLD_W),y=rand(0,WORLD_H); scene.add.circle(x,y,rand(2,7),0xffffff,0.7); } }
-      // 山丘剪影
-      scene.add.polygon(WORLD_W/2, 480, [[-1400,0],[-800,-260],[-200,0]], bio==='desert'?0x8a5a2b:(bio==='snow'?0x9fb3d4:0x1a2a5e), 1);
-      scene.add.polygon(WORLD_W/2, 600, [[-200,0],[400,-180],[900,0]], bio==='desert'?0x7a4e22:(bio==='snow'?0x89a0c4:0x1e2f68), 1);
+      // ---- 像素风格地表：用噪声生成色块贴图（草/泥/沙/雪/岩），取代椭圆土堆 ----
+      const seed = (Core.planet.name||'p').split('').reduce((a,c)=>a+c.charCodeAt(0)*7, 7) ^ (Core._sceneSeed||1234);
+      layoutPixelGround(scene, bio, seed);
+      // 远景丘陵剪影（压低，不覆盖地面操作区；草地用绿色远丘，其余星用深色剪影）
+      const hillColor = bio==='grass' ? 0x2b8a3e
+                     : bio==='desert' ? 0xd9a441
+                     : bio==='snow'   ? 0xbcc9e0
+                     : 0x0e1a3a;
+      scene.add.polygon(CX, 300, [[-1500,260],[-1500,160],[-900,40],[-300,130],[300,60],[900,150],[1500,40],[1500,260]], hillColor, bio==='grass'?0.5:1);
     }
+    // 昼夜/黄昏光照遮罩（M5-3 视觉，由 updateLighting 每帧刷色；跟随世界相机覆盖整块地表）
+    scene.lightOverlay=scene.add.rectangle(0,0,WORLD_W,WORLD_H,0x000018,1)
+      .setOrigin(0).setDepth(40).setAlpha(0).setBlendMode(Phaser.BlendModes.MULTIPLY);
+    // M5-4 云层系统（地面云影 + 天气粒子）
+    this._buildClouds();
     scene.statusText=scene.add.text(120,120,'',{fontSize:'15px',color:'#a9b6e6',fontFamily:'inherit'}).setScrollFactor(0);
+  }
+
+  /* M5-4 云层：数朵半透明云影在地面上缓慢漂移（影子围绕基地飘动） */
+  _buildClouds(){
+    const scene=this;
+    if(scene._clouds){ scene._clouds.forEach(c=>c && c.destroy()); }
+    scene._clouds=[];
+    scene._cloudT=0;
+    const n=8+Math.floor(Math.random()*4);   // 8~11 朵云
+    for(let i=0;i<n;i++){
+      const cloud=scene.add.image(
+        rand(-WORLD_W*0.2, WORLD_W*1.2),
+        rand(60, WORLD_H*1.0),
+        'cloudTex');
+      cloud.setAlpha(rand(0.14,0.32));
+      cloud.setScale(rand(1.2,3.0));
+      cloud.setDepth(1.2);                    // 略高于地表，低于设施/玩家
+      cloud.setData('spd', rand(8,22));       // 漂移速度(px/s)
+      scene._clouds.push(cloud);
+    }
+  }
+  /* M5-4 云影漂移 + 天气粒子（雨/雪/沙） */
+  _updateWeatherFx(d){
+    const scene=this;
+    const wKey = (Core.weather&&Core.weather.key)||'clear';
+    // —— 云影漂移：围绕基地水平移动，出界回绕 ——
+    if(scene._clouds){
+      scene._cloudT += d;
+      for(const c of scene._clouds){
+        c.x += c.getData('spd')*d*(Core.wind||1)*0.4;
+        if(c.x > WORLD_W*1.25) c.x = -WORLD_W*0.25;
+        if(c.x < -WORLD_W*0.25) c.x = WORLD_W*1.25;
+        c.setAlpha( scene._cloudT%20<1 ? rand(0.14,0.3) : c.alpha );
+      }
+    }
+    // —— 天气粒子系统 ——
+    const cap = wKey==='blizzard'? 220 : wKey==='rain'? 170 : wKey==='sand'? 130 : 0;
+    if(!scene._wParts) scene._wParts=[];
+    // 按当前云量决定粒子数（阴天少、暴风雪/沙暴多），此处按天气直接决定
+    const targetN = cap;
+    const POOL=scene._wParts;
+    const make=()=>{
+      let tex='rainTex', spdY=320, spdX=-60, depth=8, a=0.7;
+      const px=rand(-WORLD_W*0.1, WORLD_W*1.1), py=rand(-WORLD_H*0.1, WORLD_H*1.1);
+      if(wKey==='rain'){ tex='rainTex'; spdY=rand(300,420); spdX=-rand(40,80); a=rand(0.5,0.9); }
+      else if(wKey==='blizzard'){ tex='snowTex'; spdY=rand(90,150); spdX=-rand(60,130); a=rand(0.6,1); depth=9; }
+      else { tex='sandTex'; spdY=rand(120,220); spdX=-rand(140,260); a=rand(0.4,0.7); depth=6; }
+      const p=scene.add.image(px,py,tex).setAlpha(a).setDepth(depth);
+      p.setData('sx',spdX).setData('sy',spdY);
+      p.setScale(wKey==='sand'? rand(0.8,1.6) : 1);
+      return p;
+    };
+    while(POOL.length<targetN) POOL.push(make());
+    while(POOL.length>targetN){ const p=POOL.pop(); if(p) p.destroy(); }
+    for(const p of POOL){
+      if(!p.active) continue;
+      if(wKey==='sand'){ p.x+=p.getData('sx')*d; p.y+=p.getData('sy')*d;
+        if(p.x<-80) p.x=WORLD_W+80; if(p.y>WORLD_H+30) p.y=-30;
+      } else {
+        p.x+=p.getData('sx')*d; p.y+=p.getData('sy')*d;
+        if(p.y>WORLD_H+30) p.y=-30;
+        if(p.x<-80) p.x=WORLD_W+80;
+      }
+    }
   }
 
   _buildBase(){
@@ -953,56 +1238,132 @@ class PlayScene extends Phaser.Scene {
     scene.add.circle(BASE_R,BASE_R,46,0x9b8cff,0.4);
     scene.add.text(BASE_R,BASE_R-4,'⛺ 舱',{fontSize:'18px',color:'#fff'}).setOrigin(0.5);
 
-    // 按 Core.buildings 坐标渲染已建设施
+    // 按 Core.buildings 坐标渲染已建设施 + 施工中脚手架（M5-4 多台）
+    scene._pendingBuilds = scene._pendingBuilds||{};
     for(const k in Core.buildings){
-      const b=Core.buildings[k];
-      if(!b.built) continue;
-      const f=FACILITIES[k];
-      const w=b.w||(f.grid? f.grid.w:1), h=b.h||(f.grid? f.grid.h:1);
-      const c=SimGrid.toWorld(b.gx, b.gy);
-      // 设施精灵居中于占地块（2×1 占用时水平居中）
-      const cx=c.x + (w-1)*CELL/2, cy=c.y + (h-1)*CELL/2;
-      const spr=scene.add.sprite(cx,cy, k+'Tex');
-      spr.setScale(1.6).setDepth(5);
-      spr.setInteractive({useHandCursor:true});
-      scene.facilities[k]=spr;
-      // 点击设施 -> 打开建造界面并高亮该设施（支持拆除/移动）
-      spr.on('pointerdown',()=>{ Core._focus=k; enterBuild(k); });
+      for(const b of buildsOf(k)){
+        if(!b || !b.built) continue;
+        const f=FACILITIES[k];
+        const w=b.w||(f.grid? f.grid.w:1), h=b.h||(f.grid? f.grid.h:1);
+        const c=SimGrid.toWorld(b.gx, b.gy);
+        const cx=c.x + (w-1)*CELL/2, cy=c.y + (h-1)*CELL/2;
+        const spr=scene.add.sprite(cx,cy, k+'Tex');
+        spr.setScale(1.6).setDepth(5);
+        spr.setInteractive({useHandCursor:true});
+        scene.facilities[b.id]=spr;
+        spr.on('pointerdown',()=>{ Core._focus=k; enterBuild(k); });
+        // 等级徽章
+        if((b.level||1)>1){
+          scene.add.text(cx, cy-h/2-10, 'Lv.'+b.level,
+            {fontSize:'11px',color:'#ffd43b',fontFamily:'inherit',fontStyle:'bold'}).setOrigin(0.5).setDepth(6);
+        }
+      }
     }
+    // 重建待施工表（读档/跃迁后仍需施工）
+    if(window.SimGrid) repopulatePending();
   }
 
   /* M5-3 舱室：基地中央有墙矩形 + 出入口缓冲双门 + 三个回补交互点 */
+  /* M5-4 点击交互：靠近舱内交互点→执行；靠近"待施工设施"→执行建造交互 */
+  _tryPointerInteract(){
+    const scene=this;
+    if(!scene.player || !Core.running) return;
+    // 优先级1：舱内交互点（喝水/进食/睡眠）
+    if(scene._nearPodKey){ doPodAction(scene._nearPodKey); return; }
+    // 优先级2：待施工设施（施工进度未满 → 建造交互）
+    const PID=scene._nearestPending;   // 由 update 中周期性寻找
+    if(PID && scene._pendingBuilds && scene._pendingBuilds[PID]){
+      interactBuild(PID);
+    }
+  }
+  /* M5-4 寻最近"待施工"设施位（每 250ms） */
+  _findNearestPending(){
+    const scene=this;
+    if(!scene._pendingBuilds) return;
+    let best=null, bd=120;                       // 交互距离阈值
+    const px=scene.player.x, py=scene.player.y;
+    for(const id in scene._pendingBuilds){
+      const pb=scene._pendingBuilds[id];
+      const c=SimGrid.toWorld(pb.gx, pb.gy);
+      const cx=c.x+(pb.w-1)*SimGrid.CELL/2, cy=c.y+(pb.h-1)*SimGrid.CELL/2;
+      const dd=Math.hypot(px-cx, py-cy);
+      if(dd<bd){ bd=dd; best=id; }
+    }
+    scene._nearestPending=best;
+    const el=$('podHint');
+    if(el){
+      if(best && scene._pendingBuilds[best]){
+        el.style.display='block';
+        el.textContent=`🔨 ${FACILITIES[scene._pendingBuilds[best].key].name} 施工中 ${(scene._pendingBuilds[best].prog*100).toFixed(0)}% · 走近点击 = 继续施工`;
+      } else if(!scene._nearPodKey){ el.style.display='none'; el.textContent=''; }
+    }
+  }
+
   _buildCabin(){
     const scene=this;
-    const cx=BASE_R, cy=BASE_R, halfW=STATION.w/2, halfH=STATION.h/2;
-    scene.pods={};
-    // 底板
-    scene.add.rectangle(cx,cy,STATION.w,STATION.h,0x1c2a63,0.32).setDepth(2);
-    // 顶部/左右墙体
-    const wall=0x9b8cff, wa=0.85, th=12;
-    scene.add.rectangle(cx, cy-halfH, STATION.w, th, wall, wa).setDepth(4);
-    scene.add.rectangle(cx-halfW, cy, th, STATION.h, wall, wa).setDepth(4);
-    scene.add.rectangle(cx+halfW, cy, th, STATION.h, wall, wa).setDepth(4);
-    // 底部墙（出入口缺口）
+    const cx=BASE_R, cy=BASE_R, halfW=STATION.w/2, halfH=STATION.h/2, th=STATION.wallTh;
+    scene.pods={}; scene._wallBodies=[];
+    const wall=0xb0b7cc, wa=0.9;               // M5-4 墙体：浅灰白金属
+    const mk=(x,y,w,h)=>{ const g=scene.add.rectangle(x,y,w,h,wall,wa); scene._wallBodies.push(g); return g; };
+    // 底板：灰白金属材质（M5-4），按压纹
+    const flr=scene.add.rectangle(cx,cy,STATION.w,STATION.h,0x9aa0b3,0.5).setDepth(2);
+    flr.fillColor=0x9aa0b3;
+    const fg=scene.add.graphics().setDepth(2);
+    fg.fillStyle(0x8b92a6,0.8).fillRoundedRect(cx-halfW,cy-halfH,STATION.w,STATION.h,4);
+    fg.lineStyle(2,0x6b7287,0.7).strokeRoundedRect(cx-halfW,cy-halfH,STATION.w,STATION.h,4);
+    // 压脚线条（金属拼接缝）
+    for(let i=1;i<6;i++){
+      const xx=cx-halfW+i*STATION.w/6;
+      fg.lineStyle(1,0x8b92a6,0.6); fg.lineBetween(xx,cy-halfH+4,xx,cy+halfH-4);
+    }
+    // 主舱墙体：顶 / 左 / 右 / 底两段（留出入口缺口）
     const segL=(STATION.w-STATION.doorW)/2;
-    scene.add.rectangle(cx-halfW+segL/2, cy+halfH, segL, th, wall, wa).setDepth(4);
-    scene.add.rectangle(cx+halfW-segL/2, cy+halfH, segL, th, wall, wa).setDepth(4);
-    // 出入口缓冲双门（两段发光的门）
-    const dW=STATION.doorW/2, dY=cy+halfH;
-    scene.add.rectangle(cx-dW/2, dY, dW, 18, 0x58c4ff, 0.35).setDepth(4);
-    scene.add.rectangle(cx+dW/2, dY, dW, 18, 0x58c4ff, 0.35).setDepth(4);
-    scene.add.text(cx, dY+24, '▼ 入口（前后双门缓冲室）', {fontSize:'11px',color:'#a9b6e6',fontFamily:'inherit'}).setOrigin(0.5).setDepth(5);
-    scene.add.text(cx, cy-halfH-16, '■ 应急舱 · 回氧/供水/供食/睡眠', {fontSize:'12px',color:'#cfd8ff',fontFamily:'inherit'}).setOrigin(0.5).setDepth(5);
-    // 三个交互点（饮水机/食物合成机/休息舱）
+    mk(cx, cy-halfH, STATION.w, th);                 // 顶
+    mk(cx-halfW, cy, th, STATION.h);                 // 左
+    mk(cx+halfW, cy, th, STATION.h);                 // 右
+    mk(cx-halfW+segL/2, cy+halfH, segL, th);         // 底左
+    mk(cx+halfW-segL/2, cy+halfH, segL, th);         // 底右
+    for(const g of scene._wallBodies){ g.setDepth(4); g.setFillStyle(0xb0b7cc,0.92); }
+    // 顶/侧墙加高光层
+    scene.add.rectangle(cx, cy-halfH, STATION.w, 3, 0xdde1ea,0.7).setDepth(5);
+    // ===== 出入口缓冲室（气闸）：双门小舱，金属地层 =====
+    const ay=cy+halfH+STATION.airlockH/2, aw=STATION.doorW;
+    const ag=scene.add.graphics().setDepth(2);
+    ag.fillStyle(0x8b92a6,0.8).fillRoundedRect(cx-aw/2, ay-STATION.airlockH/2, aw, STATION.airlockH,3);
+    ag.lineStyle(2,0x6b7287,0.7).strokeRoundedRect(cx-aw/2, ay-STATION.airlockH/2, aw, STATION.airlockH,3);
+    const alL=scene.add.rectangle(cx-aw/2, ay, th, STATION.airlockH, wall, wa).setDepth(4); scene._wallBodies.push(alL);
+    const alR=scene.add.rectangle(cx+aw/2, ay, th, STATION.airlockH, wall, wa).setDepth(4); scene._wallBodies.push(alR);
+    scene._airlock={ x:cx, y:ay, w:aw, h:STATION.airlockH };
+    // 内门外框（主舱→气闸 的"第1道门"，留空供通行）
+    scene.add.rectangle(cx, cy+halfH, aw, 14, 0x58c4ff, 0.28).setDepth(5);
+    scene.add.text(cx, ay-STATION.airlockH/2-8, '◤ 气闸 · 双门缓冲室 ◢', {fontSize:'10px',color:'#a9b6e6',fontFamily:'inherit'}).setOrigin(0.5).setDepth(5);
+    scene.add.text(cx, ay+STATION.airlockH/2+12, '▼ 出口', {fontSize:'10px',color:'#7a8cc9',fontFamily:'inherit'}).setOrigin(0.5).setDepth(5);
+    scene.add.text(cx, cy-halfH-16, '■ 应急舱 · 走近点击交互', {fontSize:'12px',color:'#cfd8ff',fontFamily:'inherit'}).setOrigin(0.5).setDepth(5);
+    // h3 交互设备（饮水机/食物合成机/休息舱）：实体金属方块 + 状态灯
     for(const key in STATION.pods){
       const p=STATION.pods[key], pos=podPos(key);
-      const ring=scene.add.circle(pos.x,pos.y,26,0x58c4ff,0.14).setDepth(6);
-      scene.add.text(pos.x,pos.y-6,p.emoji,{fontSize:'26px',fontFamily:'inherit'}).setOrigin(0.5).setDepth(7);
-      scene.add.text(pos.x,pos.y+22,p.name,{fontSize:'11px',color:'#eaf0ff',fontFamily:'inherit'}).setOrigin(0.5).setDepth(7);
-      scene.pods[key]={ x:pos.x, y:pos.y, key:key, name:p.name, emoji:p.emoji, tip:p.tip };
+      // 设备底座（实体方块，金属质感）
+      const box=scene.add.graphics().setDepth(6);
+      box.fillStyle(0x6b7287,0.95).fillRoundedRect(pos.x-22,pos.y-16,44,34,4);
+      box.fillStyle(0xcfd4e0,0.5).fillRect(pos.x-22,pos.y-16,44,8);
+      box.fillStyle(0x8b92a6,0.8).fillRect(pos.x-22,pos.y-8,44,26);
+      box.lineStyle(2,0x4b5161,0.8).strokeRoundedRect(pos.x-22,pos.y-16,44,34,4);
+      // 设备顶灯（对应颜色）
+      const ledCol = key==='drink'?0x74c0fc : key==='eat'?0xffce6b : 0x9b8cff;
+      scene.add.circle(pos.x-14,pos.y-10,3,ledCol).setDepth(7);
+      scene.add.circle(pos.x+14,pos.y-10,3,ledCol).setDepth(7);
+      // 设备名称
+      scene.add.text(pos.x,pos.y-2,p.emoji+'\n'+p.name,{fontSize: key==='rest'?10:11,color:'#eaf0ff',fontFamily:'inherit',align:'center',lineSpacing:-2}).setOrigin(0.5).setDepth(7);
+      // 发光交互圈（点击提示）
+      const ring=scene.add.circle(pos.x,pos.y,30,0x58c4ff,0.12).setDepth(5);
       scene.tweens.add({targets:ring, scale:0.85, yoyo:true, repeat:-1, duration:1100, ease:'Sine.inOut'});
+      scene.pods[key]={ x:pos.x, y:pos.y, key:key, name:p.name, emoji:p.emoji, tip:p.tip };
     }
-    scene.add.text(cx, dY+44, '(舱内靠近并按 空格 交互)', {fontSize:'11px',color:'#7a8cc9',fontFamily:'inherit'}).setOrigin(0.5).setDepth(5);
+    // 墙体碰撞：玩家不可穿墙（气闸两侧亦挡，门洞留空）；同时保留 arcade coloodr 做兜底
+    for(const g of scene._wallBodies){ try{ scene.physics.add.existing(g, true); }catch(e){} }
+    if(scene.player && scene.player.body){
+      try{ this.physics.add.collider(scene.player, scene._wallBodies); }catch(e){}
+    }
   }
 
   /* M1-4：切换"落点建造"态，渲染一个可跟随的投影像 */
@@ -1156,9 +1517,9 @@ function rebuildPowerSources(){
   SimPower.clear();
   SimPower.setOrigin(BASE_R, BASE_R);
   for(const k in Core.buildings){
-    const b=Core.buildings[k];
-    if(!b.built) continue;
-    if(FACILITIES[k] && FACILITIES[k].powerTower){
+    if(!FACILITIES[k] || !FACILITIES[k].powerTower) continue;
+    for(const b of buildsOf(k)){
+      if(!b || !b.built) continue;
       const c=SimGrid.toWorld(b.gx, b.gy);
       const rad=(FACILITIES[k].base.power.radius*LV_MULT_EFF*(b.level||1));
       SimPower.addTower(c.x+(b.w-1)*SimGrid.CELL/2, c.y+(b.h-1)*SimGrid.CELL/2, rad);
@@ -1167,12 +1528,19 @@ function rebuildPowerSources(){
 }
 // 设施是否被无线电力覆盖（未建/主舱视为覆盖）
 function facilityCovered(k){
-  const b=Core.buildings[k];
-  if(!b || !b.built) return true;
+  const arr=buildsOf(k);
+  if(!arr.length) return true;
   if(FACILITIES[k] && FACILITIES[k].powerTower) return true; // 塔自身即电源
   if(!window.SimPower) return true;
-  const c=SimGrid.toWorld(b.gx, b.gy);
-  return SimPower.isCovered(c.x+(b.w-1)*SimGrid.CELL/2, c.y+(b.h-1)*SimGrid.CELL/2);
+  // 只要有一台已建且在覆盖内，视为该类型整体覆盖
+  let anyCovered=false, anyBuilt=false;
+  for(const b of arr){
+    if(!b || !b.built) continue;
+    anyBuilt=true;
+    const c=SimGrid.toWorld(b.gx, b.gy);
+    if(SimPower.isCovered(c.x+(b.w-1)*SimGrid.CELL/2, c.y+(b.h-1)*SimGrid.CELL/2)) anyCovered=true;
+  }
+  return anyBuilt ? anyCovered : true;
 }
 // 限频提示"超出无线范围"
 function maybeWarnOutOfRange(){
@@ -1298,9 +1666,19 @@ function renderHudStats(){
   // 次级（温度/舒适/精神）
   const v=Core.vitals;
   $('astroSub').textContent=`温度 ${(v.temperature||0).toFixed(0)}° · 舒适 ${(v.comfort||0).toFixed(0)}% · 精神 ${(v.mental||0).toFixed(0)}%`;
-  // 当前行星 / 时间（挂在宇航员面板下方）
+  // 当前行星 / 时间（挂在宇航员面板下方）+ M5-4 风速
   const w=weatherObs();
-  $('astroMeta').innerHTML=`🪐 ${Core.planet?Core.planet.name:'—'} · 第${Core.day}天 · ${phaseIcon()}${phaseNameNow()}`+(w?` · ${w.name}`:'');
+  $('astroMeta').innerHTML=`🪐 ${Core.planet?Core.planet.name:'—'} · ${phaseIcon()}${phaseNameNow()} · ${fmtGameClock()}<br>🍃 风速 ${Core.wind.toFixed(2)}${w?` · ${w.name}`:''}`;
+}
+
+// M5-4 游戏钟表：1 天 = 24 相位(=24 游戏小时)，跳动以相位 tick 为最小刻度
+function fmtGameClock(){
+  const hrPerDay=24;
+  const hours = ((Core.time % DAY_SEC) / DAY_SEC) * hrPerDay;   // 天内小时(浮点)
+  const hh = Math.floor(hours);
+  const mm = Math.floor((hours - hh) * 60);
+  const pad=n=>String(n).padStart(2,'0');
+  return `⏰ 第${Core.day}天 ${pad(hh)}:${pad(mm)}`;
 }
 
 function statHelp(k){
@@ -1408,48 +1786,72 @@ function renderBuildList(focus){
     body.appendChild(tip);
   }
   for(const k in FACILITIES){
-    const f=FACILITIES[k]; const lvl=Core.lvl(k);
+    const f=FACILITIES[k];
+    const arr=buildsOf(k);
+    const builtArr=arr.filter(b=>b&&b.built);
+    const cnt=builtArr.length;
+    const lvlSum=Core.lvl(k);
     const card=document.createElement('div');
     card.className='facility-card';
     card.style.borderColor = focus===k ? 'var(--accent)' : 'var(--line)';
-    // 成本计算（下一级）
-    const nextLv=lvl+1, mult=Math.pow(LV_MULT_COST, lvl);
-    const cost={};
-    for(const c in f.base.cost){ cost[c]=Math.ceil(f.base.cost[c]*mult); }
     let html=`
       <div class="facility-name"><span class="facility-icon">${f.icon}</span>
-        ${f.name}<span class="facility-lv">${lvl?('Lv.'+lvl+' / '+MAX_LEVEL):'未建造'}</span></div>
+        ${f.name}<span class="facility-lv">${cnt?('×'+cnt+' 台 · Lv '+lvlSum+' / '+(MAX_LEVEL*cnt)):'未建造'}</span></div>
       <div class="facility-desc">${f.desc}</div>
-      <div class="facility-stats">${facilityStatsLine(k,lvl)}</div>`;
-    const affordable = Object.keys(cost).every(c=>Core.resources[c]>=cost[c]);
-    const maxed = lvl>=MAX_LEVEL;
-    let btn='';
-    if(!maxed || lvl>0){
-      const costHtml=Object.entries(cost).map(([c,v])=>`<span class="chip ${Core.resources[c]>=v?'':'no'}">${resIcon(c)} ${Math.floor(v)} ${resUnit(c)}</span>`).join('');
-      btn=`<div class="facility-actions">
-        <button class="panel-btn ${affordable?'':'soft'}" data-k="${k}" ${affordable?'':'disabled'}>${lvl?('升级 → Lv.'+nextLv):('建造（选点落座）')}</button>
-        ${lvl>0?`<button class="panel-btn soft" data-demolish="${k}">🗑 拆除</button>`:''}
-      </div>
-      <div class="cost" style="margin-top:8px">${costHtml}</div>`;
-    }else{
-      btn=`<div class="facility-actions"><button class="panel-btn soft" disabled>已达最高等级</button></div>`;
+      <div class="facility-stats">${facilityStatsLine(k, cnt)}</div>`;
+    // 每台实例的升级/拆除（M5-4 每台独立升级至 5 级）
+    if(cnt>0){
+      html+=`<div class="facility-instances">`;
+      for(const b of builtArr){
+        const maxed=b.level>=BUILD_CFG.maxLevel;
+        const mult=Math.pow(LV_MULT_COST, b.level-1);
+        const cost={}; for(const c in f.base.cost){ cost[c]=Math.ceil(f.base.cost[c]*mult); }
+        const aff=Object.keys(cost).every(c=>Core.resources[c]>=cost[c]);
+        html+=`<div class="inst-row"><span>#${b.id} Lv.${b.level}</span>`;
+        if(!maxed){
+          const ch=Object.entries(cost).map(([c,v])=>`<span class="chip ${Core.resources[c]>=v?'':'no'}">${resIcon(c)}${Math.floor(v)}</span>`).join('');
+          html+=`<button class="panel-btn ${aff?'':'soft'}" data-up="${k}|${b.id}" ${aff?'':'disabled'}>⬆ Lv.${b.level+1}</button> ${ch}`;
+        } else html+=`<em style="opacity:.6;font-style:normal">满级</em>`;
+        html+=`<button class="panel-btn soft" data-how="${k}|${b.id}">🗑</button></div>`;
+      }
+      html+=`</div>`;
     }
-    html+=btn;
+    // 新建按钮（达上限/有在建则提示）
+    const reqIns = arr.filter(b=>b&&!b.built).length;
+    if(cnt<BUILD_CFG.maxInstances){
+      const cost2={}; const mult2=Math.pow(LV_MULT_COST,0);
+      for(const c in f.base.cost){ cost2[c]=Math.ceil(f.base.cost[c]*mult2); }
+      const aff2=Object.keys(cost2).every(c=>Core.resources[c]>=cost2[c]);
+      const ch2=Object.entries(cost2).map(([c,v])=>`<span class="chip ${Core.resources[c]>=v?'':'no'}">${resIcon(c)}${Math.floor(v)}</span>`).join('');
+      html+=`<div class="facility-actions"><button class="panel-btn ${aff2?'':'soft'}" data-k="${k}" ${aff2?'':'disabled'}>🔨 建造（施工，10次建成）</button></div>
+        <div class="cost" style="margin-top:8px">${ch2}</div>`;
+    } else {
+      html+=`<div class="facility-actions"><button class="panel-btn soft" disabled>已达上限 ${BUILD_CFG.maxInstances} 台</button></div>`;
+    }
+    if(reqIns>0) html+=`<div style="margin-top:6px;color:var(--warn);font-size:12px">🚧 ${reqIns} 台施工中，走近点击施工</div>`;
     card.innerHTML=html;
     body.appendChild(card);
   }
-  // 绑定建造/升级
+  // 绑定建造
   body.querySelectorAll('[data-k]').forEach(btn=>{
     btn.addEventListener('click',()=>{
       buildOrUpgrade(btn.dataset.k);
       renderBuildResTop(); renderBuildList(Core._focus);
     });
   });
-  // 绑定拆除（M1-4）
-  body.querySelectorAll('[data-demolish]').forEach(btn=>{
+  // 绑定单台升级 / 拆除
+  body.querySelectorAll('[data-up]').forEach(btn=>{
+    btn.addEventListener('click',()=>{
+      const [k,bid]=btn.dataset.up.split('|');
+      upgradeInstance(k,bid);
+      renderBuildResTop(); renderBuildList(Core._focus);
+    });
+  });
+  body.querySelectorAll('[data-how]').forEach(btn=>{
     btn.addEventListener('click',(e)=>{
       e.stopPropagation();
-      demolishFacility(btn.dataset.demolish);
+      const [k,bid]=btn.dataset.how.split('|');
+      demolishFacility(k,bid);
       renderBuildResTop(); renderBuildList(Core._focus);
     });
   });
@@ -1484,19 +1886,27 @@ function facilityStatsLine(k,lvl){
 }
 
 function buildOrUpgrade(k){
-  const lvl=Core.lvl(k);
-  if(lvl>=MAX_LEVEL){ toast('已达最高等级'); return; }
-  // 未建设施 → 需要先选点落座（M1-4）
-  if(lvl===0){ requestPlace(k); return; }
-  // 已建 → 原地升级
-  const b=Core.buildings[k]; if(!b || b.gx===undefined || b.gy===undefined){ toast('设施坐标缺失'); return; }
-  const mult=Math.pow(LV_MULT_COST, lvl), f=FACILITIES[k];
+  // 未建 → 选点建造（M5-4 交互式施工）
+  const arr=buildsOf(k);
+  if(!arr.length){ requestPlace(k); return; }
+  // 已建 → 默认升级第一台（界面里已提供逐台升级）
+  if(arr[0] && arr[0].built) upgradeInstance(k, arr[0].id);
+}
+
+// M5-4 升级某台实例（每台最高 5 级）
+function upgradeInstance(k, bid){
+  const arr=buildsOf(k);
+  const b=arr.find(x=>x.id===bid)||arr[0];
+  if(!b || !b.built){ toast('该设施仍在施工中'); return; }
+  if(b.level>=BUILD_CFG.maxLevel){ toast(`已达最高等级 Lv.${BUILD_CFG.maxLevel}`); return; }
+  const mult=Math.pow(LV_MULT_COST, b.level-1), f=FACILITIES[k];
   const cost={}; for(const c in f.base.cost){ cost[c]=Math.ceil(f.base.cost[c]*mult); }
   for(const c in cost){ if(Core.resources[c]<cost[c]){ toast(`资源不足：缺少 ${resIcon(c)} ${Math.floor(cost[c])} ${resUnit(c)}`); return; } }
   for(const c in cost){ Core.resources[c]-=cost[c]; }
   b.level++;
-  if(k==='robot'){ Core.robots=Core.robots<ROBOT_MAX? Core.robots+1 : ROBOT_MAX; }
-  toast(`⬆️ ${FACILITIES[k].name} 升级至 Lv.${b.level}`);
+  if(k==='robot' && Core.robots<ROBOT_MAX){ Core.robots++; }
+  toast(`⬆️ ${FACILITIES[k].name} #${b.id} 升级至 Lv.${b.level}`);
+  refreshPlayRender();
 }
 
 /* ---- M1-4 落点建造 / 移动 / 拆除 ---- */
@@ -1513,24 +1923,33 @@ function requestPlace(k){
   Core._placing={ k, w, h, cost };
   toast('🟦 移动鼠标对准空位，空格/点击落座（Esc 取消）');
 }
-// 确认落座（当前 ghost 格 → 校验 → 扣材料 → 占地 → 渲染）
+// 确认落座（当前 ghost 格 → 校验料 → 建施工点 → 由宇航员交互施工（M5-4））
+let _buildSeq=0;
 function confirmPlace(){
   const st=Core._placing, g=(game.scene.getScene('Play'))._ghost;
   if(!st||!g) return;
   const cell=g._cell;
   if(!SimGrid.canPlace(cell.gx, cell.gy, st.w, st.h)){ toast('⚠ 该位置已被占用或超出范围'); return; }
+  // M5-4 每种设施上限
+  const instCount = Array.isArray(Core.buildings[st.k]) ? Core.buildings[st.k].length : (Core.buildings[st.k]?1:0);
+  if(instCount >= BUILD_CFG.maxInstances){ toast(`⚠ ${FACILITIES[st.k].name} 已达上限 ${BUILD_CFG.maxInstances} 台`); return; }
   for(const c in st.cost){ Core.resources[c]-=st.cost[c]; }
-  Core.buildings[st.k]={ level:1, built:true, gx:cell.gx, gy:cell.gy, w:st.w, h:st.h, placed:true };
-  SimGrid.place(st.k, cell.gx, cell.gy, st.w, st.h);
-  if(st.k==='robot'){ Core.robots=Math.min(Core.robots+1, ROBOT_MAX); }
+  // 建一台"施工中"实例（built=false, prog=0），占用网格，需交互施工 10 次建成
+  const id = st.k+'_'+(++_buildSeq);
+  const inst={ id, level:1, built:false, prog:0, gx:cell.gx, gy:cell.gy, w:st.w, h:st.h, key:st.k, constructTime:0 };
+  if(!Array.isArray(Core.buildings[st.k])) Core.buildings[st.k]=[];
+  Core.buildings[st.k].push(inst);
+  SimGrid.place(id, cell.gx, cell.gy, st.w, st.h);
+  // 登记到待施工表，供"走近点击"继续施工
+  const scene=game.scene.getScene('Play');
+  if(scene) scene._pendingBuilds[id]=inst;
   cancelPlaceHook(true);
-  toast(`🔨 ${FACILITIES[st.k].name} 已落座 (${cell.gx},${cell.gy})`);
-  // M4-4：落座成功像素粒子庆祝（清爽草绿）
+  toast(`🔨 ${FACILITIES[st.k].name} 施工点已立，走近它点击施工（10 次建成）`);
   try{
     const sc=game.scene.getScene('Play');
     const c=SimGrid.toWorld(cell.gx,cell.gy);
     pixelBurst(sc, c.x+(st.w-1)*SimGrid.CELL/2, c.y+(st.h-1)*SimGrid.CELL/2,
-      { n:12, colors:[0x6fe0a8,0x9befb6,0xffffff], up:true, spread:90, depth:30 });
+      { n:10, colors:[0xffd43b,0xf59f00,0xfff3bf], up:true, spread:80, depth:30 });
   }catch(e){}
   refreshPlayRender();
 }
@@ -1543,14 +1962,16 @@ function cancelPlaceHook(confirmed){
   hudShow();
   if(!confirmed) renderBuildList(''); 
 }
-// 拆除：返还 60% 材料，释放网格
-function demolishFacility(k){
-  const b=Core.buildings[k]; if(!b||!b.built) return;
-  SimGrid.remove(k, b.gx, b.gy, b.w||1, b.h||1);
-  const f=FACILITIES[k], lvl=Core.lvl(k);
+// 拆除某台实例：返还 60% 材料，释放网格
+function demolishFacility(k, bid){
+  const arr=buildsOf(k);
+  const b = bid!=null ? arr.find(x=>x.id===bid) : arr[0];
+  if(!b || !b.built) return;
+  SimGrid.remove(b.built? k:b.id, b.gx, b.gy, b.w||1, b.h||1);
+  const f=FACILITIES[k];
   const refund={};
-  // 返还各级建造成本的 60%（累计）
-  for(let L=0;L<lvl;L++){
+  // 返还该台各级建造成本的 60%（累计）
+  for(let L=0;L<b.level;L++){
     const m=Math.pow(LV_MULT_COST, L);
     for(const c in f.base.cost){
       const v=Math.ceil(f.base.cost[c]*m);
@@ -1559,7 +1980,12 @@ function demolishFacility(k){
     if(k==='robot' && L===0){ Core.robots=Math.max(Core.robots-1,3); } // 保留初始3台
   }
   for(const c in refund){ Core.resources[c]=(Core.resources[c]||0)+refund[c]; }
-  delete Core.buildings[k];
+  // 从数组中移除该实例；清空则删 key
+  const idx=arr.findIndex(x=>x.id===b.id);
+  if(idx>=0) arr.splice(idx,1);
+  if(arr.length===0) delete Core.buildings[k];
+  const sc=game && game.scene.getScene('Play');
+  if(sc && sc._pendingBuilds) delete sc._pendingBuilds[b.id];
   toast(`🗑 ${f.name} 已拆除，返还部分材料`);
   refreshPlayRender();
 }
@@ -1568,19 +1994,32 @@ function refreshPlayRender(){
   if(!game) return;
   const scene=game.scene.getScene('Play');
   if(!scene||!scene.facilities) return;
-  // 简单方式：销毁场景内全部设施精灵对象再按 buildings 重建（避免全场景重建影响玩家/相机）
   for(const k in scene.facilities){ scene.facilities[k].destroy(); }
   scene.facilities={};
-  // 复用 _buildBase 的设施渲染（重建网格+设施太重型，直接手动挂）
+  // 重建已建设施 + 施工脚手架（M5-4 多台）
+  const CELL=SimGrid.CELL;
   for(const k in Core.buildings){
-    const b=Core.buildings[k]; if(!b.built) continue;
-    const f=FACILITIES[k];
-    const w=b.w||1,h=b.h||1;
-    const c=SimGrid.toWorld(b.gx,b.gy);
-    const spr=scene.add.sprite(c.x+(w-1)*SimGrid.CELL/2, c.y+(h-1)*SimGrid.CELL/2, k+'Tex');
-    spr.setScale(1.6).setDepth(5); spr.setInteractive({useHandCursor:true});
-    scene.facilities[k]=spr;
-    spr.on('pointerdown',()=>{ Core._focus=k; enterBuild(k); });
+    for(const b of buildsOf(k)){
+      const f=FACILITIES[k]; if(!f) continue;
+      const w=b.w||1,h=b.h||1;
+      const c=SimGrid.toWorld(b.gx,b.gy);
+      const cx=c.x+(w-1)*CELL/2, cy=c.y+(h-1)*CELL/2;
+      if(b.built){
+        const spr=scene.add.sprite(cx,cy, k+'Tex');
+        spr.setScale(1.6).setDepth(5); spr.setInteractive({useHandCursor:true});
+        scene.facilities[b.id]=spr;
+        spr.on('pointerdown',()=>{ Core._focus=k; enterBuild(k); });
+        if((b.level||1)>1) scene.add.text(cx, cy-h/2-12,'Lv.'+b.level,
+          {fontSize:'11px',color:'#ffd43b',fontFamily:'inherit'}).setOrigin(0.5).setDepth(6);
+      } else {
+        // 施工脚手架（未建成）
+        const fs=scene.add.graphics().setDepth(5);
+        fs.fillStyle(0xffd43b,0.22).fillRect(cx-w*CELL/2, cy-h*CELL/2, w*CELL, h*CELL);
+        fs.lineStyle(1.5,0xffd43b,0.7).strokeRect(cx-w*CELL/2, cy-h*CELL/2, w*CELL, h*CELL);
+        scene.add.text(cx, cy-4, '🔨 '+(Math.floor((b.prog||0)*100))+'%',
+          {fontSize:'15px',color:'#ffd43b',fontFamily:'inherit'}).setOrigin(0.5).setDepth(6);
+      }
+    }
   }
   renderBuildResTop();
 }
@@ -1904,7 +2343,7 @@ function showEnd(type){
     <div>金属储量<b>${Math.floor(r.metal)} kg</b></div>
     <div>硅岩燃料<b>${Math.floor(r.siliconFuel||0)} kg</b></div>
     <div>机器人<b>${Core.robots} 台</b></div>
-    <div>已造设施<b>${Object.keys(Core.buildings).filter(k=>Core.lvl(k)>0).length} 座</b></div>
+    <div>已造设施<b>${sumInstances()} 座</b></div>
     <div>抵达星球<b>${Core.visitedPlanets.size}/${Core.planets.length}</b></div>
     <div>溢满能量<b>${fmt(r.energy)} kWh</b></div>`;
 }
@@ -2004,10 +2443,25 @@ function repopulateGrid(){
   if(!window.SimGrid) return;
   SimGrid.clear();
   for(const k in Core.buildings){
-    const b=Core.buildings[k]; if(!b || !b.built || b.gx==null) continue;
-    const f=FACILITIES[k];
-    const w=b.w||(f&&f.grid?f.grid.w:1), h=b.h||(f&&f.grid?f.grid.h:1);
-    SimGrid.place(k, b.gx, b.gy, w, h);
+    for(const b of buildsOf(k)){
+      if(!b || b.gx==null) continue;
+      const f=FACILITIES[k];
+      if(!f) continue;
+      const w=b.w||(f&&f.grid?f.grid.w:1), h=b.h||(f&&f.grid?f.grid.h:1);
+      // 用实例 id 占格（含未建成的施工位）
+      SimGrid.place((b.built? k : b.id), b.gx, b.gy, w, h);
+    }
+  }
+}
+// M5-4 重建"待施工"表：把所有未建成的实例重新登记（读档/跃迁）
+function repopulatePending(){
+  const scene=game && game.scene.getScene('Play');
+  if(!scene) return;
+  scene._pendingBuilds = scene._pendingBuilds||{};
+  for(const k in Core.buildings){
+    for(const b of buildsOf(k)){
+      if(b && !b.built && b.gx!=null && b.id) scene._pendingBuilds[b.id]=b;
+    }
   }
 }
 
@@ -2353,6 +2807,8 @@ function exitGoal(){ $('goalScreen').classList.add('hidden'); hudShow(); }
   $('btnTravelQuick').addEventListener('click',()=>addFuel());
   $('btnAutoFuel').addEventListener('click',()=>addFuel());
   $('btnRestart').addEventListener('click',restartGame);
+  // M5-3 底部操作栏自适应折叠：超出宽度时最右侧按钮收进"更多"弹层
+  initHudAdaptive();
 
   // 初始化无人机按钮文案
   renderDroneBtn();
@@ -2380,6 +2836,51 @@ function renderDroneBtn(){
   if(dr.cd>0){ b.textContent=`🛰 冷却 ${Math.ceil(dr.cd)}s`; b.classList.add('soft'); }
   else if(dr.state!=='idle'){ b.textContent='🛰 探索中…'; b.classList.add('soft'); }
   else{ b.textContent=`🛰 探索无人机 ×${DRONE.count}`; b.classList.add('soft'); }
+}
+
+/* M5-3 底部操作栏自适应折叠：
+ * 当底栏按钮总宽超出屏幕时，把最右侧按钮收进"更多"弹层（保底保留 建造/星系 核心项）。
+ * 面板按钮为轻量副本，点击转发给原始按钮触发同一逻辑。 */
+function initHudAdaptive(){
+  const bar=document.querySelector('.hud-bottom'); if(!bar) return;
+  const panel=$('hudOverflowPanel'), more=$('btnMore');
+  const handers={
+    btnBuild:()=>enterBuild(), btnMap:()=>enterMap(), btnDrone:()=>launchDrone(),
+    btnStorage:()=>enterStorage(), btnLog:()=>openEventLog(), btnStarmap:()=>enterStarmap(),
+    btnTravelQuick:()=>addFuel(), btnSave:()=>exportSaveFile(), btnExit:()=>exitGame(),
+  };
+  const btns=Array.from(bar.querySelectorAll('button.fab')).filter(b=>b.id!=='btnMore');
+  const coreIds=['btnBuild','btnMap'];                        // 核心项永远留在底栏
+
+  function layout(){
+    panel.innerHTML='';
+    btns.forEach(b=>b.style.display='');                      // 复位全部回底栏
+    more.style.display='none';
+    const avail=bar.clientWidth;
+    let used=8, overflow=[];
+    for(const b of btns){
+      used += b.offsetWidth + 8;
+      if(used>avail && !coreIds.includes(b.id)) overflow.push(b);
+    }
+    if(overflow.length){
+      // 收进"更多"弹层：隐藏原件，面板建同文案副本点击转发
+      more.style.display='inline-flex';
+      for(const b of overflow) b.style.display='none';
+      for(const b of overflow){
+        const c=document.createElement('button');
+        c.className='fab soft'; c.title=b.title; c.textContent=b.textContent;
+        c.addEventListener('click',ev=>{ ev.stopPropagation(); const h=handers[b.id]; if(h) h(); });
+        panel.appendChild(c);
+      }
+    }
+  }
+  more.addEventListener('pointerdown',e=>e.stopPropagation());
+  panel.addEventListener('pointerdown',e=>e.stopPropagation());
+  document.addEventListener('pointerdown',()=>{ if(panel.style.display!=='none') panel.style.display='none'; });
+  // "更多"钮 → 展开/收起面板
+  more.addEventListener('click',ev=>{ ev.stopPropagation(); panel.style.display = panel.style.display==='flex'?'none':'flex'; });
+  layout();
+  window.addEventListener('resize',layout);
 }
 // 派出探索无人机：飞向随机远处，沿途扫描富集资源点
 function launchDrone(){
@@ -2564,7 +3065,6 @@ function confirmTravelWithCargo(){
 /* ---------- M3-2 随机事件引擎 ---------- */
 const EVENT_POOL = _cfg("events", d=>d.pool);
 const EVENT_RULE = _cfg("events", d=>d.rule);
-const EVENT_CD = {};    // 单事件冷却：eventId -> 剩余天数
 const EVENT_GLOBAL_CD = 0; // 全局冷却
 
 // 取当前星球的 tag 集（M3-3 优先读 p.tags，缺时按 richness/gravity/environment 做映射）
@@ -2778,11 +3278,12 @@ function applyEffect(eff, ctx){
   if(eff.facilities){
     const f = eff.facilities;
     if(f.randomDowngrade && !ctx._skipDowngrade){
-      const built = Object.keys(Core.buildings).filter(k=>Core.buildings[k] && Core.buildings[k].built);
+      const built = [];
+      for(const k in Core.buildings){ for(const b of buildsOf(k)) if(b && b.built) built.push({k,id:b}); }
       if(built.length){
         const pick = built[Math.floor(Math.random()*built.length)];
-        Core.buildings[pick].level = Math.max(0, (Core.buildings[pick].level||1)-1);
-        lines.push(`设施 ${FACILITIES[pick]?FACILITIES[pick].name:pick} -1 级`);
+        pick.id.level = Math.max(1, (pick.id.level||1)-1);   // 至少 1 级，避免归零失能
+        lines.push(`设施 ${FACILITIES[pick.k]?FACILITIES[pick.k].name:pick.k} -1 级`);
       }
     }
     if(f.cancelDowngrade){ ctx._skipDowngrade = true; lines.push('抢修完成，设施无损'); }
@@ -2802,9 +3303,9 @@ function applyEffect(eff, ctx){
     }
     if(f.robotPermaBreak){
       Core.robots = Math.max(0, Core.robots - (f.robotPermaBreak||1));
-      if(Core.buildings.robot && Core.robots<=0 && Core.buildings.robot.level>=1){
-        Core.buildings.robot.level = Math.max(0, Core.buildings.robot.level-1);
-      }
+      // 采集机损坏：降级一台（若有）
+      const rb=buildsOf('robot').find(x=>x&&x.built);
+      if(rb && Core.robots<=0 && (rb.level||1)>=1) rb.level=Math.max(1, (rb.level||1)-1);
       lines.push(`采集机被拆毁 ${f.robotPermaBreak||1} 台`);
     }
     if(f.robotGlobalDebuff){

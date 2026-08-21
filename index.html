@@ -125,11 +125,11 @@
   /* 舱内交互提示 */
   #podHint{position:absolute;bottom:80px;left:50%;transform:translateX(-50%);z-index:15;pointer-events:none;background:var(--glass-fill-hi);border:1px solid var(--glass-line);color:#fff;font-size:13px;padding:8px 16px;border-radius:10px;box-shadow:var(--glass-inner),var(--shadow);white-space:nowrap;}
 
-  /* 底部操作栏：左→右一行（不再堆叠换行） */
+  /* 底部操作栏：左→右一行（不再堆叠换行）；按钮统一方角（像素风格） */
   .hud-bottom{position:absolute;left:8px;right:8px;bottom:12px;display:flex;gap:8px;align-items:center;justify-content:center;pointer-events:auto;overflow-x:auto;scrollbar-width:none;}
   .hud-bottom::-webkit-scrollbar{display:none;}
   .hud-bottom .bar-sep{width:2px;height:26px;background:rgba(255,255,255,.14);flex:none;}
-  .hud-bottom .fab{padding:10px 15px;font-size:14px;flex:none;border-radius:10px;}
+  .hud-bottom .fab{padding:10px 15px;font-size:14px;flex:none;border-radius:2px;}
   .fab{
     border:none;cursor:pointer;font-family:var(--font);font-weight:800;color:#eaf6ff;
     display:inline-flex;align-items:center;gap:7px;
@@ -141,6 +141,9 @@
   .fab.soft{background:rgba(30,40,78,.55);color:var(--ink);box-shadow:var(--glass-inner);border:1px solid var(--glass-line);}
   .fab:hover{transform:translateY(-2px);border-color:rgba(120,146,225,.35);}
   .fab.soft:hover{transform:translateY(-2px);}
+  /* 底部折叠面板：继承按钮样式，缩小尺寸以容纳更多 */
+  #hudOverflowPanel{display:flex;}
+  #hudOverflowPanel .fab{padding:9px 13px;font-size:13px;border-radius:2px;}
 
   /* ============ 建造界面（新页面）============ */
   .build-header{position:relative;z-index:2;display:flex;align-items:center;gap:14px;padding:18px 22px;border-bottom:1px solid var(--glass-line);background:var(--glass-header);backdrop-filter:blur(var(--glass-blur));box-shadow:var(--glass-inner);}
@@ -166,6 +169,10 @@
   .cost .chip{font-size:11px;padding:2px 8px;border-radius:8px;background:rgba(255,255,255,.08);}
   .cost .chip.no{color:var(--danger);opacity:.75;text-decoration:line-through;}
   .back-btn{font-size:14px;padding:10px 18px;}
+  /* M5-4 多台设施实例列表 */
+  .facility-instances{border-top:1px solid var(--glass-line);padding-top:10px;display:flex;flex-direction:column;gap:8px;}
+  .inst-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;color:var(--ink);}
+  .inst-row .panel-btn{font-size:11px;padding:6px 8px;}
 
   /* ============ 星球地图界面 ============ */
   .map-header{position:relative;z-index:2;display:flex;align-items:center;gap:14px;padding:18px 22px;border-bottom:1px solid var(--glass-line);background:var(--glass-header);backdrop-filter:blur(var(--glass-blur));box-shadow:var(--glass-inner);}
@@ -416,7 +423,8 @@
   </div>
   <!-- 舱内交互提示 -->
   <div id="podHint" style="display:none"></div>
-  <!-- 底部操作栏（左→右一行） -->
+  <!-- 底部操作栏（左→右一行，超宽自动折叠到"更多"弹层） -->
+  <div id="hudOverflowPanel" style="display:none;position:absolute;left:50%;transform:translateX(-50%);bottom:76px;z-index:16;flex-wrap:wrap;gap:8px;justify-content:center;max-width:94vw;padding:10px;background:var(--glass-fill-hi);border:1px solid var(--glass-line);border-radius:12px;box-shadow:var(--glass-inner),var(--shadow);pointer-events:auto;"></div>
   <div class="hud-bottom">
     <button class="fab" id="btnBuild" title="基地建造">🏗 建造</button>
     <button class="fab alt" id="btnMap" title="星系航图">🌌 星系</button>
@@ -425,9 +433,10 @@
     <button class="fab soft" id="btnLog" title="查看事件日志">📖 日志</button>
     <button class="fab soft" id="btnStarmap" title="建设星门，回归母星终局">✦ 星门</button>
     <button class="fab soft" id="btnTravelQuick" title="跃迁到星系地图更省资源">⛽ 燃料</button>
-    <span class="bar-sep"></span>
+    <span class="bar-sep" id="barSep"></span>
     <button class="fab soft" id="btnSave" title="保存并导出存档到本地文件">💾 保存</button>
     <button class="fab soft" id="btnExit" title="保存并退出到主菜单">🚪 退出</button>
+    <button class="fab soft" id="btnMore" title="更多操作" style="display:none;border-color:var(--glass-line-hi);">⋯ 更多</button>
   </div>
 </div>
 
@@ -492,7 +501,7 @@
 <script>
   // 本地脚本统一 cache-bust：改动 src/* 后增大 V，强制浏览器重取，避免启发式缓存旧脚本（M2-2 验证踩坑后根治）
   (function(){
-    var V=2026082119;
+    var V=2026082121;
     var files=[
       'src/content/registry.js','src/content/balancing.js','src/content/planets.js',
       'src/content/facilities.js','src/content/life.js','src/content/collect.js','src/content/drone.js','src/content/events.js',
