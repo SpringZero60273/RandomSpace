@@ -89,25 +89,50 @@
   /* ============ HUD（游戏场景）============ */
   #hud{position:fixed;inset:0;z-index:10;pointer-events:none;transition:opacity .3s;}
   #hud.hidden{opacity:0;pointer-events:none;}
-  .hud-row{position:absolute;left:0;right:0;top:0;display:flex;gap:10px;padding:12px 14px;flex-wrap:wrap;pointer-events:none;}
-  .stat-card{
-    pointer-events:auto;user-select:none;min-width:118px;padding:8px 12px;cursor:pointer;
-    background:var(--glass-fill);border:1px solid var(--glass-line);border-radius:12px;
+
+  /* 左上信息区：资源显示 + 宇航员属性（直角材质，无圆角） */
+  .hud-left{position:absolute;left:12px;top:12px;display:flex;flex-direction:column;gap:10px;pointer-events:none;max-width:272px;}
+  .corner-box{
+    pointer-events:auto;border-radius:0;              /* 直角 */
+    background:var(--glass-fill);border:1px solid var(--glass-line);border-left:3px solid var(--accent);
     backdrop-filter:blur(var(--glass-blur));box-shadow:var(--glass-inner),0 4px 14px rgba(0,0,0,.22);
-    display:flex;flex-direction:column;gap:5px;transition:transform .12s;
+    padding:8px 10px;
   }
-  .stat-card:hover{transform:translateY(-2px);}
-  .stat-card.critical{animation:pulse .8s infinite;}
-  @keyframes pulse{0%,100%{box-shadow:0 4px 14px rgba(0,0,0,.25)}50%{box-shadow:0 4px 22px rgba(255,122,156,.7)}}
-  .stat-head{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--ink-dim);}
-  .stat-dot{width:9px;height:9px;border-radius:50%;flex:none;}
-  .stat-val{font-size:15px;font-weight:700;font-variant-numeric:tabular-nums;}
-  .stat-bar{height:5px;border-radius:4px;background:rgba(255,255,255,.12);overflow:hidden;}
-  .stat-fill{height:100%;border-radius:4px;transition:width .2s,background .2s;}
-  .hud-bottom{position:absolute;left:50%;bottom:16px;transform:translateX(-50%);display:flex;gap:12px;pointer-events:auto;flex-wrap:wrap;justify-content:center;}
+  .cb-head{font-size:11px;color:var(--ink-dim);letter-spacing:.1em;margin-bottom:6px;}
+  .res-chips{display:flex;flex-direction:column;gap:3px;}
+  .res-line{display:flex;justify-content:space-between;gap:8px;font-size:12px;color:var(--ink);}
+  .res-line b{font-variant-numeric:tabular-nums;color:#fff;font-weight:700;}
+  .astro-bars{display:flex;flex-direction:column;gap:6px;}
+  .astro-row{display:grid;grid-template-columns:46px 1fr 40px;align-items:center;gap:8px;font-size:12px;}
+  .astro-row .lbl{color:var(--ink-dim);}
+  .astro-row .val{text-align:right;color:#fff;font-weight:700;font-variant-numeric:tabular-nums;}
+  .astro-bar{height:7px;background:rgba(255,255,255,.12);overflow:hidden;}
+  .astro-bar i{display:block;height:100%;transition:width .2s,background .2s;}
+  .astro-row.crit .lbl,.astro-row.crit .val{color:var(--danger);}
+  .astro-row.crit .astro-bar i{animation:pulseBar .8s infinite;}
+  @keyframes pulseBar{0%,100%{opacity:1}50%{opacity:.45}}
+  .astro-meta{font-size:11px;color:#fff;margin-top:8px;border-top:1px solid var(--glass-line);padding-top:6px;}
+  .astro-sub{font-size:11px;color:var(--ink-dim);margin-top:5px;}
+
+  /* 引导目标卡（可收起） */
+  #goalCard{position:absolute;right:12px;top:12px;max-width:280px;pointer-events:auto;background:var(--glass-fill);border:1px solid var(--glass-line);border-radius:12px;padding:8px 10px;backdrop-filter:blur(var(--glass-blur));box-shadow:var(--glass-inner),var(--shadow);}
+  #goalCard .gc-head{display:flex;align-items:center;gap:6px;margin-bottom:4px;font-size:12px;color:#fff;flex-wrap:nowrap;}
+  #goalCard .gc-head #btnGoalToggle{margin-left:auto;}
+  #goalCard .gc-head button{padding:2px 8px;font-size:11px;}
+  #goalCard #goalContent{font-size:12px;color:#fff;overflow:hidden;transition:max-height .25s ease,opacity .2s ease;}
+  #goalCard.collapsed #goalContent{max-height:0;opacity:0;}
+
+  /* 舱内交互提示 */
+  #podHint{position:absolute;bottom:80px;left:50%;transform:translateX(-50%);z-index:15;pointer-events:none;background:var(--glass-fill-hi);border:1px solid var(--glass-line);color:#fff;font-size:13px;padding:8px 16px;border-radius:10px;box-shadow:var(--glass-inner),var(--shadow);white-space:nowrap;}
+
+  /* 底部操作栏：左→右一行（不再堆叠换行） */
+  .hud-bottom{position:absolute;left:8px;right:8px;bottom:12px;display:flex;gap:8px;align-items:center;justify-content:center;pointer-events:auto;overflow-x:auto;scrollbar-width:none;}
+  .hud-bottom::-webkit-scrollbar{display:none;}
+  .hud-bottom .bar-sep{width:2px;height:26px;background:rgba(255,255,255,.14);flex:none;}
+  .hud-bottom .fab{padding:10px 15px;font-size:14px;flex:none;border-radius:10px;}
   .fab{
-    border:none;cursor:pointer;font-family:var(--font);font-weight:800;color:#eaf6ff;border-radius:14px;
-    padding:14px 22px;font-size:15px;display:flex;align-items:center;gap:8px;
+    border:none;cursor:pointer;font-family:var(--font);font-weight:800;color:#eaf6ff;
+    display:inline-flex;align-items:center;gap:7px;
     background:linear-gradient(180deg,var(--glass-fill-hi),var(--glass-fill));
     border:1px solid var(--glass-line);box-shadow:var(--glass-inner),0 5px 14px rgba(0,0,0,.25);
     transition:transform .12s,border-color .12s;
@@ -186,22 +211,22 @@
   .end-stats b{display:block;color:#fff;font-size:17px;font-variant-numeric:tabular-nums;}
 
   @media(max-width:720px){
-    .hud-row{gap:6px;padding:8px 8px;justify-content:center;}
-    .stat-card{min-width:0;flex:1 1 0;max-width:110px;padding:6px 8px;}
-    .stat-head{font-size:11px;gap:4px;}
-    .stat-val{font-size:13px;}
-    .hud-bottom{left:8px;right:8px;bottom:10px;transform:none;gap:8px;justify-content:center;}
-    .hud-bottom .fab{flex:0 1 auto;padding:10px 12px;font-size:12px;}
+    .hud-left{left:8px;top:8px;max-width:235px;}
+    .corner-box{padding:6px 8px;}
+    .astro-row{grid-template-columns:40px 1fr 34px;font-size:11px;}
+    .res-line{font-size:11px;}
+    .hud-bottom{left:8px;right:8px;bottom:10px;justify-content:flex-start;gap:7px;}
+    .hud-bottom .fab{padding:9px 11px;font-size:12px;}
     .facility-actions{flex-direction:column;}
     .end-card{padding:24px 18px;}
     /* M4-3 移动端：目标卡收窄、隐藏侧边详情以保护画面 */
-    #goalCard{right:8px;top:8px;max-width:210px;padding:8px 10px;}
+    #goalCard{right:8px;top:8px;max-width:200px;padding:7px 9px;}
     #goalContent{font-size:11px;}
     .map-info{display:none;}
+    #podHint{bottom:70px;font-size:12px;}
   }
   @media(max-width:400px){
-    .hud-bottom .fab{font-size:11px;padding:8px 9px;gap:4px;}
-    .stat-head .stat-dot{width:7px;height:7px;}
+    .hud-bottom .fab{font-size:11px;padding:7px 8px;gap:3px;}
   }
 
   /* ============ M4-4 动效与特效（克制化微特效，纯 CSS/CSS 渐变优先，不抢像素世界）============ */
@@ -367,23 +392,42 @@
 
 <!-- ================= 游戏 HUD ================= -->
 <div id="hud" class="hidden">
-  <div class="hud-row" id="hudStats"></div>
-  <!-- M3-5 引导目标卡（悬浮在右上） -->
-  <div id="goalCard">
-    <div style="display:flex;align-items:center;gap:6px;margin-bottom:4px">
-      <span style="font-size:13px">🎯 当前目标</span>
-      <button class="panel-btn soft" id="btnGoalAll" style="padding:3px 8px;font-size:11px;margin-left:auto">全部</button>
+  <!-- 左上信息区：资源显示（直角） + 宇航员属性（其下） -->
+  <div class="hud-left">
+    <div class="corner-box res-panel">
+      <div class="cb-head">📦 基地库存</div>
+      <div class="res-chips" id="resContent"></div>
     </div>
-    <div id="goalContent" style="font-size:12px;color:#fff"></div>
+    <div class="corner-box astro-panel">
+      <div class="cb-head">🧑‍🚀 宇航员</div>
+      <div class="astro-bars" id="astroContent"></div>
+      <div class="astro-meta" id="astroMeta"></div>
+      <div class="astro-sub" id="astroSub"></div>
+    </div>
   </div>
+  <!-- M3-5 引导目标卡（可收起，右上） -->
+  <div id="goalCard" class="collapsible">
+    <div class="gc-head">
+      <span>🎯 当前目标</span>
+      <button class="panel-btn soft" id="btnGoalToggle" title="收起/展开目标卡">收起</button>
+      <button class="panel-btn soft" id="btnGoalAll">全部</button>
+    </div>
+    <div id="goalContent"></div>
+  </div>
+  <!-- 舱内交互提示 -->
+  <div id="podHint" style="display:none"></div>
+  <!-- 底部操作栏（左→右一行） -->
   <div class="hud-bottom">
-    <button class="fab" id="btnBuild">🏗 建造</button>
-    <button class="fab alt" id="btnMap">🌌 星系</button>
-    <button class="fab soft" id="btnDrone" title="派出探索无人机扫描附近资源">🛰 探索无人机</button>
+    <button class="fab" id="btnBuild" title="基地建造">🏗 建造</button>
+    <button class="fab alt" id="btnMap" title="星系航图">🌌 星系</button>
+    <button class="fab soft" id="btnDrone" title="派出探索无人机扫描附近资源">🛰 探索</button>
     <button class="fab soft" id="btnStorage" title="查看无限仓库库存">📦 仓库</button>
     <button class="fab soft" id="btnLog" title="查看事件日志">📖 日志</button>
     <button class="fab soft" id="btnStarmap" title="建设星门，回归母星终局">✦ 星门</button>
-    <button class="fab soft" id="btnTravelQuick" title="跃迁到星系地图更省资源">⛽ 燃料补充</button>
+    <button class="fab soft" id="btnTravelQuick" title="跃迁到星系地图更省资源">⛽ 燃料</button>
+    <span class="bar-sep"></span>
+    <button class="fab soft" id="btnSave" title="保存并导出存档到本地文件">💾 保存</button>
+    <button class="fab soft" id="btnExit" title="保存并退出到主菜单">🚪 退出</button>
   </div>
 </div>
 
@@ -448,7 +492,7 @@
 <script>
   // 本地脚本统一 cache-bust：改动 src/* 后增大 V，强制浏览器重取，避免启发式缓存旧脚本（M2-2 验证踩坑后根治）
   (function(){
-    var V=2026082118;
+    var V=2026082119;
     var files=[
       'src/content/registry.js','src/content/balancing.js','src/content/planets.js',
       'src/content/facilities.js','src/content/life.js','src/content/collect.js','src/content/drone.js','src/content/events.js',

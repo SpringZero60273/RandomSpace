@@ -44,16 +44,29 @@
       spec:{ metal:1.1, organics:0.6, waterFuel:0.7, rare:2.3, wind:1.2 },
       unlock:{ type:'tech', level:2 },  // 科技门槛 2：信号塔强度 ≥2
       desc:'重力庞大，光照微弱，却蕴藏罕见资源。【特色】稀有矿富集度为全星系之最。' },
-    { name:'伊甸绿洲', emoji:'🌟', color:0xffa8a8, surface:0xff8787, soil:0xffe3e3,
+    { name:'伊甸绿洲', emoji:'🌟', color:0xffa8a8, surface:0xff8787, soil:0xffe3e3, biome:'grass',
       solar:1.2, gravity:0.8, richness:1.6, atmosphere:1.0,
       tags:['eden','habitable','balanced'],
       spec:{ metal:1.2, organics:1.4, waterFuel:1.3, rare:1.2, wind:1.1 },
       unlock:{ type:'tech', level:3 },  // 科技门槛 3：终极目标星，信号塔强度 ≥3
       desc:'宜居传说之地，光照、水、大气俱佳。【特色】各项资源均衡，适合建造核心基地。' },
+    // M5-3 新行星：海洋（大量取水） / 气态巨行星（只能环绕采集氢气燃料）
+    { name:'潮汐海洋', emoji:'🌊', color:0x4dabf7, surface:0x339af0, soil:0xa5d8ff, biome:'ocean',
+      solar:0.75, gravity:0.95, richness:1.1, atmosphere:0.9,
+      tags:['water','eden'],
+      spec:{ metal:0.7, organics:0.9, waterFuel:2.8, rare:1.0, wind:1.3 },
+      unlock:{ type:'none', level:0 },
+      desc:'大部分被海洋覆盖，陆地稀少。【特色】取水效率极高，适合建造净水/制氧基地。' },
+    { name:'气态巨星', emoji:'🪐', color:0xb197fc, surface:0x9775fa, soil:0xcdb4ff, biome:'gas',
+      solar:0.4, gravity:1.9, richness:1.2, atmosphere:1.0,
+      tags:['gas','solarRich'],
+      spec:{ metal:0.6, organics:0.4, waterFuel:0.3, rare:1.5, wind:3.0 },
+      unlock:{ type:'tech', level:1 },
+      desc:'无固体表面的气态巨行星。【特色】无法登录，只能环绕采集氢气合成燃料。' },
   ];
 
   // 起始星球（原 game.js START_PLANET）
-  const START = { name:'启始星', emoji:'🟢', color:0x63e6be, surface:0x38d9a9, soil:0xc3fae8,
+  const START = { name:'启始星', emoji:'🟢', color:0x63e6be, surface:0x38d9a9, soil:0xc3fae8, biome:'grass',
     solar:1.0, gravity:1.0, richness:1.0, atmosphere:0.8,
     tags:['balanced','habitable'],
     spec:{ metal:1.0, organics:1.0, waterFuel:1.0, rare:1.0, wind:1.0 },

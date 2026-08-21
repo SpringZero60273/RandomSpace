@@ -17,9 +17,9 @@
   };
 
   // ---- 起始档位（逃生舱开局，Design §9.2 偏紧）----
-  // M4-1 前难后易：收紧初始生命缓冲 → 无基建仅能撑约 3~4 个游戏天；建出净水/氧站后迅速回稳（求生期→舒适期）
+  // M5-3：生命改宇航员面板 % 制（氧/水/饱食/疲劳），以下与 life.js 的 init 对齐
   const START = {
-    life:   { oxygen: 5, water: 4, food: 4000, temperature: 60, fatigue: 0, mental: 0, comfort: 50 },
+    life:   { oxygen: 80, water: 75, food: 75, fatigue: 0, mental: 0, temperature: 60, comfort: 50 },
     stocks: { metal: 600, organics: 400, rawWater: 12, pureWater: 6,
               liquidO2: 15, food: 7000, fuel: 120, hydrogen: 0, rareOre: 0, propellant: 0 },
     grid:   { batteryCap: 300, batteryIgnite: 300, originRange: 400 },
@@ -106,6 +106,23 @@
     winDelay: 1600,
   };
 
+  // ---- 舱室（初始家园：墙壁 + 出入口 + 内部交互点）----
+  const STATION = {
+    w: 360, h: 250,          // 舱室矩形尺寸（像素，基点=舱中心 BASE_R）
+    doorW: 120,              // 出入口（缓冲室）缺口宽度
+    podUseRange: 90,         // 距交互点多大判定"可交互"
+    podSpeedMult: 0.5,       // 舱内行走减速（营造"室内"感）
+    // 舱内三处交互点（相对舱中心偏移）
+    pods: {
+      drink: { emoji:'💧', name:'饮水机',   x:-105, y:60,
+        tip:'喝水（耗仓库水）' },
+      eat:   { emoji:'🍖', name:'食物合成机', x:105,  y:60,
+        tip:'进食（耗有机物）' },
+      rest:  { emoji:'🛏', name:'休息舱',   x:0,    y:-85,
+        tip:'睡眠恢复疲劳' },
+    },
+  };
+
   const BALANCE = SimData.register("balance", {
     time: TIME,
     start: START,
@@ -117,6 +134,7 @@
     power: POWER,
     weather: WEATHER,
     starmap: STARMAP,
+    station: STATION,
   });
 
   // 校验器：时间常量为正、起始生命在合理范围

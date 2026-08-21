@@ -47,6 +47,76 @@ const ROBOT_BONUS = _cfg("facilities", (d) => d.robotBonus);  // M3-1 富集点�
 const VITALS_DEF = _cfg("life", (d) => d.vitals);
 const ROBOT_MAX = _cfg("facilities", (d) => d.grade.robotMax);
 const START_LIFE = _cfg("balance", (d) => d.start.life);   // M4-1 起始生命缓冲（前难后易）
+const STATION = _cfg("balance", (d) => d.station);          // M5-3 舱室几何与交互点
+
+/* 是否"在舱室内"：处于舱室矩形内即视为室内（免氧耗/减速）
+ * 舱室中心=基地原点 BASE_R */
+function isInCabin(wx, wy){
+  return Math.abs(wx-BASE_R) <= STATION.w/2 && Math.abs(wy-BASE_R) <= STATION.h/2;
+}
+// 舱室交互点世界坐标（相对舱中心偏移）
+function podPos(key){
+  const p=STATION.pods[key];
+  return { x: BASE_R + p.x, y: BASE_R + p.y };
+}
+
+/* M5-3 行星生物群系（决定地表渲染与可否登录）：
+ * 显式 biome 优先；否则按 tags 推导；气态 gas 不可登录 */
+function planetBiome(p){
+  if(!p) return 'rock';
+  if(p.biome) return p.biome;
+  const t=p.tags||[];
+  if(t.includes('cold')) return 'snow';
+  if(t.includes('hot')||t.includes('dust')) return 'desert';
+  if(t.includes('water')) return 'ocean';
+  if(t.includes('eden')||t.includes('organic')||t.includes('habitable')) return 'grass';
+  return 'rock';
+}
+function planetLandable(p){ return !p || planetBiome(p)!=='gas'; }
+
+// 更新"靠近哪个舱内交互点"提示（节流调用）
+function updatePodHint(scene){
+  let near=null, best=STATION.podUseRange;
+  const px=scene.player.x, py=scene.player.y;
+  for(const k in scene.pods){
+    const p=scene.pods[k], dd=Math.hypot(px-p.x, py-p.y);
+    if(dd<best){ best=dd; near=k; }
+  }
+  scene._nearPodKey = near;
+  const el=$('podHint');
+  if(el){
+    if(near){ el.style.display='block'; el.textContent = `${scene.pods[near].emoji} ${scene.pods[near].name} · 空格 = ${scene.pods[near].tip}`; }
+    else { el.style.display='none'; el.textContent=''; }
+  }
+}
+
+// 执行舱内交互：喝水/进食/睡眠
+function doPodAction(key){
+  const scene=game && game.scene.getScene('Play');
+  if(!scene || !scene.pods || !scene.pods[key]) return;
+  const V=VITALS_DEF;
+  if(key==='drink'){
+    if((Core.resources.water||0) < V.water.drinkCost){ toast('⚠ 仓库没水，先造【净水器】'); return; }
+    Core.resources.water -= V.water.drinkCost;
+    Core.vitals.water = clamp(Core.vitals.water + V.water.drinkRecovery, 0, V.water.max);
+    pixelBurst(scene, scene.player.x, scene.player.y, { n:8, colors:[0x74c0fc,0xa5d8ff], up:true, spread:60, depth:18 });
+    toast(`💧 喝了口水，水分 +${V.water.drinkRecovery}`);
+  } else if(key==='eat'){
+    if((Core.resources.organics||0) < V.food.eatCost){ toast('⚠ 没有有机物，先采集或造【作物舱】'); return; }
+    Core.resources.organics -= V.food.eatCost;
+    Core.vitals.food = clamp(Core.vitals.food + V.food.eatRecovery, 0, V.food.max);
+    pixelBurst(scene, scene.player.x, scene.player.y, { n:8, colors:[0xffce6b,0xffa94d], up:true, spread:60, depth:18 });
+    toast(`🍖 吃过合成食物，饱食度 +${V.food.eatRecovery}`);
+  } else if(key==='rest'){
+    if(Core.vitals.fatigue < 3){ toast('⚠ 你还不困'); return; }
+    Core.time += V.fatigue.sleepHours*60;            // 游戏内 8 小时
+    Core.day = Math.floor(Core.time/DAY_SEC)+1;
+    Core.vitals.fatigue = 0;
+    Core.vitals.mental = Math.max(0, Core.vitals.mental-15);
+    pixelBurst(scene, scene.player.x, scene.player.y, { n:10, colors:[0x9b8cff,0xb197fc], up:true, spread:70, depth:18 });
+    toast(`🛏 在床铺睡了一觉（游戏内 ${V.fatigue.sleepHours} 小时），疲劳清零`);
+  }
+}
 
 /* 手动采集数值（M1-2，Design §5.4-Lv.0） */
 const GATHER = _cfg("collect", (d) => d.manual);
@@ -540,6 +610,7 @@ class PlayScene extends Phaser.Scene {
     this._buildBackground();
     this._buildBase();
     this._buildResources();
+    this._buildCabin();
 
     // ---- 宇航员 ----
     scene.player=scene.add.image(BASE_R, BASE_R, 'astro');
@@ -570,6 +641,8 @@ class PlayScene extends Phaser.Scene {
     scene.robots=[];
     // M4-4 电力覆盖辉光圈 + 无人机尾迹节流
     scene._pwr=[]; scene._pwrT=0; scene._drfT=0;
+    // M5-3 舱室交互：采集活动倍率计时 + 睡眠计时 + 当前可用交互点
+    scene._gatherWorkT=0; scene._restT=0; scene._nearPodKey=null;
 
     hudShow();
     Core.running=true; Core.died=false; Core.won=false;
@@ -594,8 +667,11 @@ class PlayScene extends Phaser.Scene {
     if(cursors.down.isDown||keys.S.isDown) vy+=1;
     if(vx||vy){
       const len=Math.hypot(vx,vy);
-      scene.player.x+=vx/len*scene.playerSpeed*d;
-      scene.player.y+=vy/len*scene.playerSpeed*d;
+      // 舱内减速（营造室内感）
+      const inCabinMov = isInCabin(scene.player.x, scene.player.y);
+      const sp = scene.playerSpeed * (inCabinMov? STATION.podSpeedMult : 1);
+      scene.player.x+=vx/len*sp*d;
+      scene.player.y+=vy/len*sp*d;
       // 世界边界
       scene.player.x=clamp(scene.player.x,30,WORLD_W-30);
       scene.player.y=clamp(scene.player.y,30,WORLD_H-30);
@@ -615,6 +691,10 @@ class PlayScene extends Phaser.Scene {
     }
     if(Phaser.Input.Keyboard.JustDown(scene.keys.ESC)) scene._escJustPressed=true;
     if(Phaser.Input.Keyboard.JustDown(Phaser.Input.Keyboard.KeyCodes.SPACE) && Core._placing) confirmPlace();
+    // M5-3 舱内交互：靠近交互点提示更新 + 空格触发
+    if(!Core._placing && Phaser.Input.Keyboard.JustDown(Phaser.Input.Keyboard.KeyCodes.SPACE) && scene._nearPodKey){
+      doPodAction(scene._nearPodKey);
+    }
 
     // ===== 实时逻辑更新（每天细分） =====
     // M2-1 统一时间基准：1 天 = DAY_SEC(1440) 游戏秒 ≈ 24 现实分钟，与 content/balancing 一致
@@ -710,16 +790,30 @@ class PlayScene extends Phaser.Scene {
     }
 
 
-    // ===== 生命指标：设施产出直接回补，超出消耗则上涨，不足则下跌 =====
-    // M4-1：基础每日消耗改为读数据层 VITALS_DEF[*].daily（替换原硬编码 0.25/0.20/260）
+    // ===== 宇航员属性面板（M5-3）：舱内免氧、出舱耗氧；水分/饱食随活动消耗；疲劳恒定 =====
     const V=VITALS_DEF;
-    Core.vitals.oxygen += (oxyProd - V.oxygen.daily) * dayRate;
-    Core.vitals.water  += (watProd - V.water.daily)  * dayRate;
-    Core.vitals.food   += (fooProd - V.food.daily)   * dayRate;
-    // M2-2 舒适度反哺：舒适越高，疲劳上升越慢（疲劳 = 基础×舒适系数）
+    const inCabin = isInCabin(scene.player.x, scene.player.y);
+    // 活动倍率：行走×1.5，采集×2，停止×1
+    let actMult = 1;
+    if(vx!==0 || vy!==0){ actMult = V.water.walkMult; }   // 行走
+    if(scene._gatherWorkT>0){ scene._gatherWorkT-=d; if(scene._gatherWorkT<0) scene._gatherWorkT=0; actMult=Math.max(actMult, V.water.workMult); } // 采集
+    // 氧气：舱内缓慢回升，出舱按 outConsume 消耗
+    if(inCabin){ Core.vitals.oxygen = clamp(Core.vitals.oxygen + V.oxygen.inRecover*dayRate, 0, V.oxygen.max); }
+    else       { Core.vitals.oxygen = clamp(Core.vitals.oxygen - V.oxygen.outConsume*dayRate, 0, V.oxygen.max); }
+    // 水分 / 饱食度：一直消耗 × 活动倍率
+    Core.vitals.water = clamp(Core.vitals.water - V.water.consume*actMult*dayRate, 0, V.water.max);
+    Core.vitals.food  = clamp(Core.vitals.food  - V.food.consume *actMult*dayRate, 0, V.food.max);
+    // 疲劳：恒定上升（舒适度反哺、舱内稍慢）；床上睡眠清零
     const comfortK = clamp(1.25 - Core.vitals.comfort/100*0.6, 0.65, 1.25);
-    Core.vitals.fatigue+= V.fatigue.tick * dayRate * gravityFactor() * comfortK;
-    Core.vitals.mental += V.mental.tick  * dayRate * (2 - comfortK);
+    Core.vitals.fatigue = clamp(Core.vitals.fatigue + V.fatigue.rise*dayRate*comfortK*(inCabin?0.6:1), 0, V.fatigue.max);
+    // 次级精神（不占主面板）
+    Core.vitals.mental += V.mental.tick * dayRate * (2 - comfortK);
+    // 睡眠进行中：delta 期间疲劳持续清零
+    if(scene._restT>0){
+      scene._restT -= d;
+      Core.vitals.fatigue=0;
+      if(scene._restT<=0){ scene._restT=0; toast('🛏 一觉醒来，精神焕发'); }
+    }
 
     // ===== M2-2 温度演化：无供暖持续向环境低温漂移(失温)，供暖器提回舒适带 =====
     const heatNow = (Core.lvl('heater') && facilityCovered('heater')) ? Core.eff('heater').heat : 0;
@@ -780,26 +874,55 @@ class PlayScene extends Phaser.Scene {
     // M5-1 续玩：每 30 现实秒自动存档（仅在存活/未结算时）
     _saveTick += d;
     if(_saveTick >= 30){ _saveTick = 0; if(Core.running && !Core.died && !Core.won) saveGame(); }
+    // M5-3 舱内交互提示（节流 250ms）
+    scene._podHintT = (scene._podHintT||0)+d;
+    if(scene._podHintT>=0.25){ scene._podHintT=0; updatePodHint(scene); }
     renderHudResources();
   }
 
   _buildBackground(){
     const scene=this;
+    const S=Core.planet.surface, SO=Core.planet.soil, CX=WORLD_W/2, CY=WORLD_H/2;
+    const bio=planetBiome(Core.planet);
     // 星空平铺
     scene.stars=scene.add.tileSprite(0,0,WORLD_W,WORLD_H,'starsTex').setOrigin(0,0);
-    // 大地色块（星球表面圆盘）
-    scene.add.circle(WORLD_W/2,WORLD_H/2,1200,Core.planet.surface,0.35);
-    scene.add.circle(WORLD_W/2,WORLD_H/2,900,Core.planet.soil,0.55);
-    scene.add.circle(WORLD_W/2,WORLD_H/2,640,Core.planet.soil,0.4);
-    // 一些随机小坑洼（装饰）
-    for(let i=0;i<40;i++){
-      const x=rand(200,WORLD_W-200),y=rand(200,WORLD_H-200);
-      scene.add.circle(x,y,rand(6,22),0x000000,0.08);
+
+    if(bio==='gas'){
+      // 气态巨行星：横向条状云带（仅环绕，不可登录故一般不会进入此场景）
+      scene.add.rectangle(CX,CY,WORLD_W,WORLD_H,0x2b2366).setOrigin(0.5);
+      const cols=[0x4d3f8f,0x6a52b0,0x8a72c8,0x5a44a4,0x7a62b8];
+      for(let i=-11;i<11;i++){
+        scene.add.rectangle(CX, CY+i*46, WORLD_W+220, 22+Math.random()*20, cols[(i+20)%cols.length], i%2?0.5:0.66);
+      }
+      // 大气扰动
+      for(let i=0;i<26;i++) scene.add.rectangle(rand(0,WORLD_W),rand(0,WORLD_H),rand(60,220),rand(6,16),0xffffff,0.05);
+    } else if(bio==='ocean'){
+      // 海洋行星：蓝水为主 + 中央小岛（少量陆地）
+      scene.add.rectangle(CX,CY,WORLD_W,WORLD_H,0x1862ab,0.6).setOrigin(0.5);
+      for(let i=0;i<30;i++) scene.add.circle(rand(0,WORLD_W),rand(0,WORLD_H),rand(6,22),0x74c0fc,0.25); // 波光
+      scene.add.circle(CX,CY,620,SO,0.6);   // 中央岛
+      scene.add.circle(CX,CY,430,S,0.5);
+      scene.add.circle(CX,CY,250,0x2f9e44,0.35); // 岸上植被
+    } else {
+      // 固体地表（圆盘基底）
+      scene.add.circle(CX,CY,1200,S,0.35);
+      scene.add.circle(CX,CY,900,SO,0.55);
+      scene.add.circle(CX,CY,640,SO,0.4);
+      // 坑洼 / 地表细节按生物群系着色
+      const cr = bio==='grass'?0x2f7a3c : bio==='desert'?0x8a5a2b : bio==='snow'?0xe7ecff : 0x000000;
+      if(cr){
+        for(let i=0;i<40;i++){
+          const x=rand(200,WORLD_W-200),y=rand(200,WORLD_H-200);
+          scene.add.circle(x,y,rand(6,22),cr, bio==='grass'?0.14:0.10);
+        }
+      }
+      if(bio==='grass'){ for(let i=0;i<70;i++) scene.add.rectangle(rand(0,WORLD_W),rand(0,WORLD_H),rand(4,12),rand(2,5),0x63e6be,0.5); }
+      else if(bio==='desert'){ for(let i=0;i<30;i++) scene.add.circle(rand(0,WORLD_W),rand(0,WORLD_H),rand(12,30),0xfab005,0.12); }
+      else if(bio==='snow'){ for(let i=0;i<60;i++){ const x=rand(0,WORLD_W),y=rand(0,WORLD_H); scene.add.circle(x,y,rand(2,7),0xffffff,0.7); } }
+      // 山丘剪影
+      scene.add.polygon(WORLD_W/2, 480, [[-1400,0],[-800,-260],[-200,0]], bio==='desert'?0x8a5a2b:(bio==='snow'?0x9fb3d4:0x1a2a5e), 1);
+      scene.add.polygon(WORLD_W/2, 600, [[-200,0],[400,-180],[900,0]], bio==='desert'?0x7a4e22:(bio==='snow'?0x89a0c4:0x1e2f68), 1);
     }
-    // 远处山丘剪影
-    scene.add.polygon(WORLD_W/2, 500, [[-1400,0],[-800,-260],[-200,0]], 0x1a2a5e, 1);
-    scene.add.polygon(WORLD_W/2, 600, [[-200,0],[400,-180],[900,0]], 0x1e2f68, 1);
-    // 星球 / 时段 / 天气 状态条（M2-1，随相位更新）
     scene.statusText=scene.add.text(120,120,'',{fontSize:'15px',color:'#a9b6e6',fontFamily:'inherit'}).setScrollFactor(0);
   }
 
@@ -846,6 +969,40 @@ class PlayScene extends Phaser.Scene {
       // 点击设施 -> 打开建造界面并高亮该设施（支持拆除/移动）
       spr.on('pointerdown',()=>{ Core._focus=k; enterBuild(k); });
     }
+  }
+
+  /* M5-3 舱室：基地中央有墙矩形 + 出入口缓冲双门 + 三个回补交互点 */
+  _buildCabin(){
+    const scene=this;
+    const cx=BASE_R, cy=BASE_R, halfW=STATION.w/2, halfH=STATION.h/2;
+    scene.pods={};
+    // 底板
+    scene.add.rectangle(cx,cy,STATION.w,STATION.h,0x1c2a63,0.32).setDepth(2);
+    // 顶部/左右墙体
+    const wall=0x9b8cff, wa=0.85, th=12;
+    scene.add.rectangle(cx, cy-halfH, STATION.w, th, wall, wa).setDepth(4);
+    scene.add.rectangle(cx-halfW, cy, th, STATION.h, wall, wa).setDepth(4);
+    scene.add.rectangle(cx+halfW, cy, th, STATION.h, wall, wa).setDepth(4);
+    // 底部墙（出入口缺口）
+    const segL=(STATION.w-STATION.doorW)/2;
+    scene.add.rectangle(cx-halfW+segL/2, cy+halfH, segL, th, wall, wa).setDepth(4);
+    scene.add.rectangle(cx+halfW-segL/2, cy+halfH, segL, th, wall, wa).setDepth(4);
+    // 出入口缓冲双门（两段发光的门）
+    const dW=STATION.doorW/2, dY=cy+halfH;
+    scene.add.rectangle(cx-dW/2, dY, dW, 18, 0x58c4ff, 0.35).setDepth(4);
+    scene.add.rectangle(cx+dW/2, dY, dW, 18, 0x58c4ff, 0.35).setDepth(4);
+    scene.add.text(cx, dY+24, '▼ 入口（前后双门缓冲室）', {fontSize:'11px',color:'#a9b6e6',fontFamily:'inherit'}).setOrigin(0.5).setDepth(5);
+    scene.add.text(cx, cy-halfH-16, '■ 应急舱 · 回氧/供水/供食/睡眠', {fontSize:'12px',color:'#cfd8ff',fontFamily:'inherit'}).setOrigin(0.5).setDepth(5);
+    // 三个交互点（饮水机/食物合成机/休息舱）
+    for(const key in STATION.pods){
+      const p=STATION.pods[key], pos=podPos(key);
+      const ring=scene.add.circle(pos.x,pos.y,26,0x58c4ff,0.14).setDepth(6);
+      scene.add.text(pos.x,pos.y-6,p.emoji,{fontSize:'26px',fontFamily:'inherit'}).setOrigin(0.5).setDepth(7);
+      scene.add.text(pos.x,pos.y+22,p.name,{fontSize:'11px',color:'#eaf0ff',fontFamily:'inherit'}).setOrigin(0.5).setDepth(7);
+      scene.pods[key]={ x:pos.x, y:pos.y, key:key, name:p.name, emoji:p.emoji, tip:p.tip };
+      scene.tweens.add({targets:ring, scale:0.85, yoyo:true, repeat:-1, duration:1100, ease:'Sine.inOut'});
+    }
+    scene.add.text(cx, dY+44, '(舱内靠近并按 空格 交互)', {fontSize:'11px',color:'#7a8cc9',fontFamily:'inherit'}).setOrigin(0.5).setDepth(5);
   }
 
   /* M1-4：切换"落点建造"态，渲染一个可跟随的投影像 */
@@ -1088,6 +1245,8 @@ function gatherPoint(scene, spr){
   // M3-5：引导目标：手动采集标记
   Core.everGathered = true;
   toast(`采集到 ${type==='metal'?'金属':'有机物'} ${amt.toFixed(0)} kg`);
+  // M5-3：采集后进入"劳作"状态几秒，水分/饱食按×2 消耗
+  if(scene && scene.add) scene._gatherWorkT = 6;
   // M4-4：采集瞬间像素粒子升腾（金属银蓝 / 有机物草绿）
   pixelBurst(scene, spr.x, spr.y, {
     n:10,
@@ -1102,60 +1261,54 @@ function gatherPoint(scene, spr){
 // ============================================================
 //  界面控制
 // ============================================================
-const hudStats=$('hudStats');
-
 function hudShow(){ $('hud').classList.remove('hidden'); }
 function hudHide(){ $('hud').classList.add('hidden'); }
 
-function renderHudStats(){
-  const keys=['oxygen','water','food','fatigue','mental'];
-  if(!hudStats.children.length){
-    for(const k of keys){
-      const d=VITALS_DEF[k];
-      const card=document.createElement('div');
-      card.className='stat-card';
-      card.dataset.k=k;
-      card.innerHTML=`
-        <div class="stat-head"><span class="stat-dot" style="background:${d.color}"></span>
-        ${d.label} <span style="opacity:.6">${d.unit}</span></div>
-        <div class="stat-bar"><div class="stat-fill" style="background:${d.color}"></div></div>
-        <div class="stat-val"></div>`;
-      card.addEventListener('click',()=>statHelp(k));
-      hudStats.appendChild(card);
-    }
-  }
-  for(const k of keys){
+// 宇航员主属性（M5-3 面板四项）
+const PANEL_KEYS=['oxygen','water','food','fatigue'];
+function buildAstroDom(){
+  const box=$('astroContent'); if(!box) return; box.innerHTML='';
+  for(const k of PANEL_KEYS){
     const d=VITALS_DEF[k];
-    const card=hudStats.querySelector(`[data-k="${k}"]`);
-    // 值显示：min 型=剩余存量；max 型=当前累积值（疲劳/精神）
-    const val = Core.vitals[k];
-    const valText = (d.unit==='%') ? val.toFixed(0)+'%' : fmt(val)+' '+d.unit;
-    card.querySelector('.stat-val').textContent=valText;
-    // 进度条：min 型=剩余占比；max 型=危险度（累积/上限）
-    const pct=val/d.max*100;
-    const fill=card.querySelector('.stat-fill');
-    fill.style.width=clamp(pct,0,100)+'%';
-    // 颜色随健康度变化（min 型越低越红；max 型越高越红）
-    let color=d.color;
-    if(d.mode==='min' && val < d.max*0.25) color='var(--danger)';
-    else if(d.mode==='min' && val < d.max*0.5) color='var(--warn)';
-    if(d.mode==='max' && val > d.max*0.75) color='var(--danger)';
-    else if(d.mode==='max' && val > d.max*0.5) color='var(--warn)';
-    fill.style.background=color;
-    fill.parentElement.style.background='rgba(255,255,255,.12)';
-    // 临界闪烁（min 型触底 25%、max 型过载 75%）
-    const dangerTh = (d.mode==='max') ? d.max*0.75 : d.max*0.25;
-    card.classList.toggle('critical', Core.running && ( (d.mode==='max') ? val>dangerTh : val<dangerTh ) );
+    const row=document.createElement('div'); row.className='astro-row'; row.dataset.k=k;
+    row.innerHTML=`<span class="lbl">${d.label}</span>
+      <div class="astro-bar"><i style="background:${d.color}"></i></div>
+      <span class="val"></span>`;
+    box.appendChild(row);
   }
+}
+function renderHudStats(){
+  if(!$('astroContent').children.length) buildAstroDom();
+  for(const k of PANEL_KEYS){
+    const d=VITALS_DEF[k], row=$('astroContent').querySelector(`[data-k="${k}"]`);
+    if(!row) continue;
+    const val=Core.vitals[k]||0;
+    row.querySelector('.val').textContent=val.toFixed(0)+'%';
+    const fill=row.querySelector('.astro-bar i');
+    fill.style.width=clamp(val,0,100)+'%';
+    let color=d.color;
+    if(d.mode==='min' && val<d.max*0.25) color='var(--danger)';
+    else if(d.mode==='min' && val<d.max*0.5) color='var(--warn)';
+    if(d.mode==='max' && val>d.max*0.75) color='var(--danger)';
+    else if(d.mode==='max' && val>d.max*0.5) color='var(--warn)';
+    fill.style.background=color;
+    const dangerTh=(d.mode==='max')? d.max*0.75 : d.max*0.25;
+    row.classList.toggle('crit', Core.running && ((d.mode==='max')? val>dangerTh : val<dangerTh));
+  }
+  // 次级（温度/舒适/精神）
+  const v=Core.vitals;
+  $('astroSub').textContent=`温度 ${(v.temperature||0).toFixed(0)}° · 舒适 ${(v.comfort||0).toFixed(0)}% · 精神 ${(v.mental||0).toFixed(0)}%`;
+  // 当前行星 / 时间（挂在宇航员面板下方）
+  const w=weatherObs();
+  $('astroMeta').innerHTML=`🪐 ${Core.planet?Core.planet.name:'—'} · 第${Core.day}天 · ${phaseIcon()}${phaseNameNow()}`+(w?` · ${w.name}`:'');
 }
 
 function statHelp(k){
   const tips={
-    oxygen:'氧气为生命之源，一旦耗尽将窒息。建造并升级【氧气合成站】可持续补充，注意此设备耗水耗能。',
-    water:'水分用于饮水和设施运转。升级【净水器】提高产出；高重力星球耗水更少。',
-    food:'食物提供生存能量。升级【作物舱】稳定供给；机器人不会进食。',
-    fatigue:'疲劳超过 100% 会力竭。在基地主舱附近停留可缓慢恢复（暗示合理安排外出时间）。',
-    mental:'精神压力过高会崩溃。适度休息与稳定生存环境可缓解。',
+    oxygen:'氧气：在舱室/基地内自动回满，出舱后缓慢消耗。耗尽会窒息。',
+    water:'水分：一直消耗，行走/采集更快。在舱内【饮水机】喝水恢复（消耗仓库水）。',
+    food:'饱食度：一直消耗，行走/采集更快。在舱内【食物合成机】进食恢复（消耗有机物）。',
+    fatigue:'疲劳：恒速上升。在舱内床上睡眠（游戏内8小时）即可清空。',
   };
   toast(tips[k]||'');
 }
@@ -1179,9 +1332,25 @@ function renderBuildResTop(){
     <span>🗓 <b>第 ${Core.day} 天</b> · ${phaseIcon()}${phaseNameNow()}</span>`;
 }
 
+// M5-3 资源显示（直角框，不显示容量——仓库无限）
+const RES_KEYS=[
+  ['metal','🟤','金属'],['organics','🌿','有机物'],['water','💧','水'],
+  ['oxygen','🫁','氧'],['food','🍖','食物'],['energy','⚡','能量'],['fuel','⛽','燃料'],
+];
 function renderHudResources(){
-  const r=Core.resources;
-  // HUD 底部可稍后再补充，顶部仅显示生命指标；资源在建造/星系页显示
+  const box=$('resContent'); if(!box) return;
+  if(!box.children.length){
+    for(const [k,em,lb] of RES_KEYS){
+      const row=document.createElement('div'); row.className='res-line'; row.dataset.r=k;
+      row.innerHTML=`<span>${em} ${lb}</span><b></b>`;
+      box.appendChild(row);
+    }
+  }
+  for(const [k,em,lb] of RES_KEYS){
+    const row=box.querySelector(`[data-r="${k}"]`); if(!row) continue;
+    const v=Core.resources[k]||0;
+    row.querySelector('b').textContent = fmt(v,0);
+  }
 }
 
 /* ---------- 建造界面 ---------- */
@@ -1525,6 +1694,9 @@ function renderMap(){
   $('#mapFuel').textContent=Math.floor(Core.resources.fuel);
   const cur=Core.planets[selPi];
   $('#mapCur').textContent=cur?cur.name:(Core.planet.name||'—');
+  // M5-3 气态巨行星：按钮改为"环绕采集"
+  const selGas=Core.planets[selPi];
+  $('#btnTravel').textContent = (selGas && !planetLandable(selGas)) ? '🛰 环绕采集氢气燃料' : '🚀 跃迁至选中星球';
 }
 function CSScolor(c){ const h=c>>16&255, m=c>>8&255, l=c&255; return `rgb(${h},${m},${l})`; }
 
@@ -1885,6 +2057,35 @@ function continueGame(){
   toast('↻ 已读取上次进度，继续生存');
 }
 
+// M5-3 保存：写入自动存档并导出 JSON 文件到本地（浏览器下载）
+function exportSaveFile(){
+  try{ saveGame(); }catch(e){}
+  try{
+    const data=JSON.stringify(serializeSave(), null, 2);
+    const blob=new Blob([data], {type:'application/json'});
+    const url=URL.createObjectURL(blob);
+    const a=document.createElement('a');
+    a.href=url; a.download='randomspace_save.json';
+    document.body.appendChild(a); a.click();
+    document.body.removeChild(a);
+    setTimeout(()=>URL.revokeObjectURL(url), 1000);
+    toast('💾 已保存并导出存档文件到本地');
+  }catch(e){ toast('⚠ 导出失败'); }
+}
+// M5-3 退出：保存后返回主菜单
+function exitGame(){
+  try{ saveGame(); }catch(e){}
+  Core.running=false;
+  $('hud').classList.add('hidden');
+  $('endScreen').classList.remove('show');
+  $('menuScreen').classList.remove('hidden');
+  $('btnContinue').style.display = hasSave() ? '' : 'none';
+  if(game){
+    try{ const ps=game.scene.getScene('Play'); if(ps && ps.scene.isActive()) game.scene.stop('Play'); }catch(e){}
+  }
+  toast('已保存并退出到主菜单');
+}
+
 // ============================================================
 // M3-4：宿星系四维度生成（恒星 + 行星数 + 资源密度 + 行星大小）
 // ============================================================
@@ -2124,6 +2325,14 @@ function exitGoal(){ $('goalScreen').classList.add('hidden'); hudShow(); }
   });
   $('btnSettings').addEventListener('click',()=>{ $('helpScreen').classList.remove('hidden'); });
   $('btnHelpBack').addEventListener('click',()=>{ $('helpScreen').classList.add('hidden'); });
+  // M5-3 目标卡收起/展开
+  $('btnGoalToggle').addEventListener('click',()=>{
+    const c=$('goalCard'); c.classList.toggle('collapsed');
+    $('btnGoalToggle').textContent = c.classList.contains('collapsed') ? '展开' : '收起';
+  });
+  // M5-3 保存（导出本地文件）与退出（回主菜单）
+  $('btnSave').addEventListener('click',exportSaveFile);
+  $('btnExit').addEventListener('click',exitGame);
 
   $('btnBuild').addEventListener('click',()=>enterBuild());
   $('btnMap').addEventListener('click',()=>enterMap());
@@ -2196,6 +2405,8 @@ function launchDrone(){
 function doTravel(){
   const p=Core.planets[selPi]; if(!p) return;
   if(p.name===Core.planet.name){ toast('你已在该星球'); return; }
+  // M5-3 气态巨行星：无法登录，只能环绕采集氢气燃料
+  if(!planetLandable(p)){ cycleGas(p); return; }
   // M3-5：星球门槛拦截（未解锁不给跃迁）
   if(!planetUnlocked(p)){
     const hint = planetUnlockHint(p);
@@ -2206,6 +2417,16 @@ function doTravel(){
   if(Core.resources.fuel<c.fuel || Core.resources.energy<c.energy){ toast(`跃迁需要 ⛽${c.fuel}kg 燃料 + ⚡${c.energy}kWh 能量`); return; }
   // M2-3：弹装载清单，确认后执行实际跃迁（不在此时直接 travel）
   showCargoManifest(p, c);
+}
+
+// M5-3 环绕气态巨行星：消耗能量，采集氢气并合成为燃料
+function cycleGas(p){
+  const ENERGY=20, GAIN=60;
+  if(Core.resources.energy < ENERGY){ toast(`⚠ 环绕采集需 ⚡${ENERGY}kWh，能量不足`); return; }
+  Core.resources.energy -= ENERGY;
+  Core.resources.fuel = (Core.resources.fuel||0) + GAIN;
+  toast(`🪐 环绕${p.name}完成一圈，氮氢分离 → ⛽+${GAIN}kg 燃料`);
+  try{ renderMap(); }catch(e){}
 }
 
 /* ---------- M2-3 装载清单 ---------- */

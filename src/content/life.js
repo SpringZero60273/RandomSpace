@@ -11,16 +11,24 @@
 (globalThis.SimData = globalThis.SimData || {});
 (function () {
   const VITALS = {
-    // M4-1 前难后易：`daily`=基础每日消耗（单一来源，替换 game.js 硬编码 0.25/0.20/260）。
-    // 初始缓冲(init)约 3~4 天耗尽 → 求生期张力；首座净水/氧站/作物舱即可转正 → 舒适期回稳。
-    oxygen:  { init:5,   max:16, label:'氧气',unit:'kg', color:'#58c4ff', daily:1.2, mode:'min' },
-    water:   { init:4,   max:14, label:'水分',unit:'kg', color:'#74c0fc', daily:1.0, mode:'min' },
-    food:    { init:4000,max:10000,label:'食物能量',unit:'kJ',color:'#ffce6b',daily:1300, mode:'min' },
-    fatigue: { init:0,   max:100, label:'疲劳',unit:'%',color:'#9b8cff', tick:0.45, mode:'max' },
-    mental:  { init:0,   max:100, label:'精神',unit:'%',color:'#ff8fd0', tick:0.18, mode:'max' },
-    // M2-2：温度(舒适带中心~60，无供暖向环境低温漂移)、舒适度(起居舱提升，反哺疲劳/精神)
+    // ---------- 宇航员属性面板（主四项）----------
+    // 单位均用 %（0–100）；消耗量记作「/游戏天」，随活动倍率放大
+    oxygen:{ init:80, max:100, label:'氧气',  unit:'%', color:'#58c4ff', mode:'min',
+      // 舱室内不消耗并缓慢回升；出舱后以其速率消耗
+      outConsume:22, inRecover:50 },
+    water:{ init:75, max:100, label:'水分',  unit:'%', color:'#74c0fc', mode:'min',
+      // 一直消耗（停止为基准），行走×1.5，采集×2；饮水机回补并消耗仓库水
+      consume:10, walkMult:1.5, workMult:2.0, drinkRecovery:40, drinkCost:3 },
+    food:{ init:75, max:100, label:'饱食度',unit:'%', color:'#ffce6b', mode:'min',
+      // 消耗机制同水分；舱内食物合成机回补并消耗有机物
+      consume:9, walkMult:1.5, workMult:2.0, eatRecovery:45, eatCost:4 },
+    fatigue:{ init:0, max:100, label:'疲劳', unit:'%', color:'#9b8cff', mode:'max',
+      // 恒定上升；舱内床上"睡眠"（游戏内 sleepHours 小时）回满
+      rise:6, sleepHours:8 },
+    // ---------- 次级（机制保留，不占主面板）----------
+    mental:{ init:0, max:100, label:'精神', unit:'%', color:'#ff8fd0', tick:0.18, mode:'max' },
     temperature:{ init:60, max:100, label:'温度', unit:'°', min:0, color:'#ff922b', mode:'min' },
-    comfort:    { init:50, max:100, label:'舒适度',unit:'%', color:'#ffd43b', mode:'min' },
+    comfort:{ init:50, max:100, label:'舒适度', unit:'%', color:'#ffd43b', mode:'min' },
   };
 
   SimData.register("life", { vitals: VITALS });
