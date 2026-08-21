@@ -84,6 +84,27 @@
 
   function tauSecOfGameHr(h){ return TIME.dayRealSeconds * (h / 24); }
 
+  // ---- 星门终局（M4-2，Design §5.5）----
+  // 三段式大型工程：基础设施 → 核心环 → 点火校准（连接母星）。
+  // 点火需消耗「硅岩燃料」——由硅岩精炼器产出的特殊硅岩在点火阶段注入。
+  // 注意：能源消耗用「燃料fuel」（无限仓库、不受蓄电池 cap 限制），避免能量 cap=300 卡死大额需求。
+  const STARMAP = {
+    enabled: true,
+    // 三段阶段定义：name/emoji/desc + 触发下一阶段需要投入的物资
+    stages: [
+      { key:'infra', name:'基础设施', emoji:'🧱', desc:'浇筑星门基座与承力支架，为巨型环形结构打地基。',
+        cost:{ metal:2000, organics:800, fuel:600 }, reward:null },
+      { key:'core',  name:'核心环',   emoji:'🔰', desc:'安装环绕母星坐标的超导核心环，汇聚稳定锚点。',
+        cost:{ metal:4000, organics:1500, silicon:60, fuel:1200 }, reward:null },
+      { key:'ignite',name:'点火校准', emoji:'⚡', desc:'注入硅岩燃料，点燃核心环，将航路校准至母星坐标。',
+        cost:{ siliconFuel:400, fuel:3000 }, reward:{ win:true } },
+    ],
+    // 硅岩燃料配方：硅岩(silicon) 精炼合成硅岩燃料(siliconFuel)
+    fuelRecipe: { silicon: 5, energy: 40, siliconFuel: 1 },
+    // 终局胜利条件别名帧数后结算
+    winDelay: 1600,
+  };
+
   const BALANCE = SimData.register("balance", {
     time: TIME,
     start: START,
@@ -94,6 +115,7 @@
     grid: GRID,
     power: POWER,
     weather: WEATHER,
+    starmap: STARMAP,
   });
 
   // 校验器：时间常量为正、起始生命在合理范围
@@ -103,6 +125,13 @@
     if (data.time.dayRealSeconds !== 24 * 60) msgs.push("time.dayRealSeconds 应=24*60");
     if (data.time.phasesPerDay !== 24) msgs.push("time.phasesPerDay 应=24");
     if (!data.start || !data.start.life) msgs.push("start.life 缺失");
+    // M4-2 starmap 校验：三段式 + 点火阶段需 win 奖励 + fuelRecipe 存在
+    if (data.starmap && data.starmap.enabled) {
+      if (!data.starmap.stages || data.starmap.stages.length !== 3) msgs.push("starmap.stages 应为 3 段");
+      if (!data.starmap.stages || !data.starmap.stages[2].reward || !data.starmap.stages[2].reward.win)
+        msgs.push("starmap 点火阶段(stages[2])应含 reward.win");
+      if (!data.starmap.fuelRecipe) msgs.push("starmap.fuelRecipe 缺失");
+    }
     return msgs;
   });
 

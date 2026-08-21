@@ -328,6 +328,7 @@
     <button class="fab soft" id="btnDrone" title="派出探索无人机扫描附近资源">🛰 探索无人机</button>
     <button class="fab soft" id="btnStorage" title="查看无限仓库库存">📦 仓库</button>
     <button class="fab soft" id="btnLog" title="查看事件日志">📖 日志</button>
+    <button class="fab soft" id="btnStarmap" title="建设星门，回归母星终局">✦ 星门</button>
     <button class="fab soft" id="btnTravelQuick" title="跃迁到星系地图更省资源">⛽ 燃料补充</button>
   </div>
 </div>
@@ -340,6 +341,16 @@
     <div class="build-res" id="goalProgress" style="margin-left:auto"></div>
   </div>
   <div class="build-body" id="goalBody"></div>
+</div>
+
+<!-- ================= M4-2 星门终局界面 ================= -->
+<div id="starmapScreen" class="screen hidden">
+  <div class="build-header">
+    <button class="panel-btn soft back-btn" id="btnStarmapBack">← 返回基地</button>
+    <h2>✦ 星门 · 回归母星</h2>
+    <div class="build-res" id="starmapRes" style="margin-left:auto"></div>
+  </div>
+  <div class="build-body" id="starmapBody" style="grid-template-columns:1fr;"></div>
 </div>
 
 <div id="toast"></div>
@@ -387,7 +398,7 @@
 <script>
   // 本地脚本统一 cache-bust：改动 src/* 后增大 V，强制浏览器重取，避免启发式缓存旧脚本（M2-2 验证踩坑后根治）
   (function(){
-    var V=2026082108;
+    var V=2026082112;
     var files=[
       'src/content/registry.js','src/content/balancing.js','src/content/planets.js',
       'src/content/facilities.js','src/content/life.js','src/content/collect.js','src/content/drone.js','src/content/events.js',

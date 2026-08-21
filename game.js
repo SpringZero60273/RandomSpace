@@ -136,12 +136,13 @@ const Core = {
   planet:null,                      // 当前星球对象
   star:null,                        // M2-4 宿恒星（含 mass/solarMult）
   visitedPlanets:new Set(),         // 已访问
-  resources:{ metal:600, organics:400, energy:20, fuel:120, water:6, oxygen:15, food:7000 },
+  resources:{ metal:600, organics:400, energy:20, fuel:120, water:6, oxygen:15, food:7000, silicon:0, siliconFuel:0 },
   vitals:{ oxygen:18, water:12, food:9000, fatigue:0, mental:0, temperature:60, comfort:50 },
   buildings:{},                     // key -> { level, built, gx, gy, w, h }
   planetStash:{},                   // M2-3 各星球分片快照 { name -> { buildings, resources } }
   cargoManifest:null,               // M2-3 当前装载清单临时状态 { target, loads:{key->amount} }
   robots:3,
+  starmap:{ stage:-1, finished:false },   // M4-2 星门状态机：-1 未启动，0/1/2 阶段，finish=已点火连接母星
   /* 探索无人机状态（M1-3）：
    * idle=待命  flying=巡航  backToBase=返航  cooldown=冷却
    * tx/ty 为巡航目标点；记录已富集的资源点避免重复 */
@@ -430,6 +431,20 @@ function makeTextures(scene, palette){
       '..KKKKKKKK..',
       '..KKKKKKKK..',
     ],
+    silicon:[
+      '...GGGGGG...',
+      '..GEEEEEEG..',
+      '.GEEEyyGEEG.',
+      '.GEyKGyyGEG.',
+      '.GyyyKKGEG..',
+      '.GEyKGGyEG..',
+      '.GEEKyyGEG..',
+      '.GEEGKGGEG..',
+      '..GEEEEEEG..',
+      '..GGGGGGGG..',
+      '...KKKKKK...',
+      '..KLLLLLLK..',
+    ],
   };
   for(const k in facilityIcons){
     pixelTex(scene,P,facilityIcons[k],pl,k+'Tex',3,4);
@@ -660,6 +675,13 @@ class PlayScene extends Phaser.Scene {
     const robotRun   = Math.max(0, Core.robots - (Core.robotDowntimeUnits||0));
     storeAdd('metal',    robotRun*ROBOT_GATHER.metal   * richMult * enBonus * robotMult * robotPow * dayRate * specR);
     storeAdd('organics', robotRun*ROBOT_GATHER.organics* richMult * enBonus * robotMult * robotPow * dayRate * specO);
+
+    // M4-2 硅岩精炼器：接入电网才产出硅岩矿（星门点火燃料前驱）；无覆盖/缺电=停机
+    const silLive = facilityCovered('silicon');
+    const silPow  = silLive ? powOK : 0;
+    if(Core.lvl('silicon') && silPow>0){
+      storeAdd('silicon', Core.eff('silicon').silicon * powOK * dayRate);
+    }
 
 
     // ===== 生命指标：设施产出直接回补，超出消耗则上涨，不足则下跌 =====
@@ -1092,6 +1114,8 @@ const STORAGE_VIEW=[
   {k:'food',     icon:'🌾', label:'食物',   unit:'kJ'},
   {k:'fuel',     icon:'⛽', label:'燃料',   unit:'kg'},
   {k:'energy',   icon:'⚡', label:'能量',   unit:'kWh'},
+  {k:'silicon',  icon:'💠', label:'硅岩',   unit:'kg'},
+  {k:'siliconFuel', icon:'🔥', label:'硅岩燃料', unit:'kg'},
 ];
 function enterStorage(){
   hudHide(); $('storageScreen').classList.remove('hidden');
@@ -1172,8 +1196,8 @@ function renderBuildList(focus){
     });
   });
 }
-function resIcon(c){ return {metal:'🟤',organics:'🌿',energy:'⚡',fuel:'⛽',water:'💧',oxygen:'🫁'}[c]||c; }
-function resUnit(c){ return {metal:'kg',organics:'kg',fuel:'kg',water:'kg',oxygen:'kg',energy:'kWh'}[c]||''; }
+function resIcon(c){ return {metal:'🟤',organics:'🌿',energy:'⚡',fuel:'⛽',water:'💧',oxygen:'🫁',silicon:'💠',siliconFuel:'🔥'}[c]||c; }
+function resUnit(c){ return {metal:'kg',organics:'kg',fuel:'kg',water:'kg',oxygen:'kg',energy:'kWh',silicon:'kg',siliconFuel:'kg'}[c]||''; }
 
 function facilityStatsLine(k,lvl){
   const f=FACILITIES[k]; if(!lvl) return f.rateLabel? `（尚未建造，构建后可持续产出）`: '';
@@ -1182,6 +1206,7 @@ function facilityStatsLine(k,lvl){
   if(e.water!==undefined) lines.push(`💧 产水 ${e.water} kg/天`);
   if(e.oxygen!==undefined) lines.push(`🫁 产氧 ${e.oxygen} kg/天`);
   if(e.food!==undefined) lines.push(`🌾 产能 ${e.food} kJ/天`);
+  if(e.silicon!==undefined) lines.push(`💠 产硅岩 ${e.silicon} kg/天（星门点火燃料前驱）`);
   if(e.robots!==undefined){
     const rich=(Core.planet&&Core.planet.richness)||1;
     const enCount=((Core.drone&&Core.drone.enriched)?Core.drone.enriched.size:0);
@@ -1492,17 +1517,121 @@ function travelCost(p){
   };
 }
 
+/* ---------- M4-2 星门终局系统 ---------- */
+const STARMAP_CFG = _cfg("balance", d=>d.starmap) || { stages:[], fuelRecipe:null, winDelay:1600 };
+const STARMAP_STAGES = (STARMAP_CFG.stages || []).map((s,i)=>({...s, idx:i}));
+
+// 能否支付一组资源花费（跨无限仓库读当前 Core.resources）
+function canPay(cost){
+  for(const k in cost){ if((Core.resources[k]||0) < cost[k]) return false; }
+  return true;
+}
+// 扣除一组资源花费（调用前应先 canPay 校验）
+function payCost(cost){
+  for(const k in cost){
+    if(Core.resources[k]!==undefined) Core.resources[k] -= cost[k];
+    else Core.resources[k] = -cost[k]; // 安全兜底
+  }
+}
+// 硅岩燃料合成：5 硅岩 + 40 能量 → 1 硅岩燃料
+function starmapSynthFuel(){
+  const rec=STARMAP_CFG.fuelRecipe; if(!rec) return;
+  if(!canPay({ silicon:rec.silicon, energy:rec.energy })) { toast('⚠ 硅岩/能量不足，无法合成硅岩燃料'); return; }
+  payCost({ silicon:rec.silicon, energy:rec.energy });
+  storeAdd('siliconFuel', rec.siliconFuel);
+  toast(`🔥 合成硅岩燃料 +${rec.siliconFuel} kg`);
+  renderStarmap();
+}
+// 推进星门阶段：index = 当前待建设的阶段下标（0/1/2）
+function starmapAdvance(idx){
+  const sg=STARMAP_STAGES[idx]; if(!sg) return;
+  if(!canPay(sg.cost)) { toast('⚠ 资源不足，无法推进该阶段'); renderStarmap(); return; }
+  payCost(sg.cost);
+  Core.starmap.stage=idx;                     // 完成该阶段
+  toast(`✦ 星门「${sg.name}」建成！`);
+  if(sg.reward && sg.reward.win && !Core.starmap.finished){
+    Core.starmap.finished=true;
+    Core.won=true;
+    setTimeout(()=>showEnd('win'), (STARMAP_CFG.winDelay||1600));
+  }
+  renderStarmap();
+}
+function enterStarmap(){
+  hudHide(); $('starmapScreen').classList.remove('hidden');
+  renderStarmap();
+}
+function exitStarmap(){ $('starmapScreen').classList.add('hidden'); hudShow(); }
+function renderStarmap(){
+  const body=$('starmapBody'); if(!body) return;
+  // 顶栏资源
+  const r=Core.resources;
+  $('starmapRes').innerHTML=`
+    <span>🟤 <b>${fmt(r.metal,0)}</b></span>
+    <span>🌿 <b>${fmt(r.organics,0)}</b></span>
+    <span>⚡ <b>${fmt(r.energy)}</b></span>
+    <span>💠 <b>${fmt(r.silicon||0,1)}</b> 硅岩</span>
+    <span>🔥 <b>${fmt(r.siliconFuel||0,1)}</b> 硅岩燃</span>`;
+  const cur=Core.starmap.stage;
+  body.innerHTML='';
+  // 硅岩燃料合成块
+  const rec=STARMAP_CFG.fuelRecipe;
+  if(rec){
+    const synth=document.createElement('div');
+    synth.className='facility-card';
+    synth.innerHTML = `
+      <div class="facility-name">🔥 硅岩燃料合成</div>
+      <div class="facility-desc">将硅岩精炼器产出的硅岩与能量合成为星门点火燃料。当前：💠${fmt(r.silicon||0,1)}/${rec.silicon}·${fmt(r.energy)}/${rec.energy}kWh</div>
+      <div class="facility-actions">
+        <button class="panel-btn" id="synthFuelBtn">合成 ${rec.siliconFuel} kg 硅岩燃料</button>
+      </div>`;
+    body.appendChild(synth);
+    synth.querySelector('#synthFuelBtn').addEventListener('click',starmapSynthFuel);
+  }
+  // 星门阶段卡片
+  STARMAP_STAGES.forEach((sg)=>{
+    const done = cur>=sg.idx || Core.starmap.finished;   // 已建成
+    const locked = sg.reward && sg.reward.win && cur<sg.idx; // 点火卡未达前置
+    const active = !done && cur===sg.idx-1;              // 当前可建设（上一阶段刚完成）
+    const afford = canPay(sg.cost);
+    const card=document.createElement('div');
+    card.className='facility-card';
+    card.style.borderLeft = done?'4px solid #6fe0a8':(afford?'4px solid #58c4ff':'4px solid #ff9cb1');
+    card.style.opacity = done?'0.75':'1';
+    // 成本列表
+    const costHtml = Object.keys(sg.cost).map(k=>
+      `<span>${resIcon(k)} ${fmt(sg.cost[k],1)} ${resUnit(k)}</span>`).join(' ');
+    card.innerHTML=`
+      <div class="facility-name" style="display:flex;align-items:center;gap:8px">
+        <span style="font-size:16px">${sg.emoji}</span>
+        <span>${sg.name}${done?' <span style="color:#6fe0a8">✓</span>':''}</span>
+        ${done?'':`<span style="margin-left:auto;font-size:12px;color:${afford?'#6fe0a8':'#ff9cb1'}">${active?'可建设':'未满足'}</span>`}
+      </div>
+      <div class="facility-desc">${sg.desc}</div>
+      <div style="margin:6px 0;font-size:12px;color:var(--ink-dim)">需求：${costHtml}</div>
+      <div class="facility-actions">
+        ${done ? `<span style="color:#6fe0a8;font-size:13px">已建成</span>`
+          : (locked && !canPay(sg.cost)) ? `<span style="color:#ff9cb1;font-size:13px">请先完成上一阶段</span>`
+          : `<button class="panel-btn" data-sg="${sg.idx}">${sg.reward&&sg.reward.win?'⚡ 点火连接母星':'建设 '+(sg.idx+1)+'/3'}</button>`}
+      </div>`;
+    body.appendChild(card);
+  });
+  body.querySelectorAll('[data-sg]').forEach(btn=>{
+    btn.addEventListener('click',()=>starmapAdvance(parseInt(btn.dataset.sg,10)));
+  });
+}
+
 /* ---------- 结算 ---------- */
 function showEnd(type){
   Core.running=false;
   hudHide(); $('endScreen').classList.add('show');
   $('endTitle').className='end-title '+(type==='win'?'win':'dead');
-  $('endTitle').textContent=type==='win'?'任务达成':'生存失败';
-  $('endSub').textContent=type==='win'?'你已探索全部星球，成功返航！':'生命体征崩溃，阿瑞斯号与你的远征就此终结。';
+  $('endTitle').textContent=type==='win'?'星门打通，成功回归母星！':'生存失败';
+  $('endSub').textContent=type==='win'?'你点起星门核心环，航路校准至母星坐标，阿瑞斯号踏上归途。':'生命体征崩溃，阿瑞斯号与你的远征就此终结。';
   const r=Core.resources, v=Core.vitals;
   $('endStats').innerHTML=`
     <div>存活天数<b>${Core.day} 天</b></div>
     <div>金属储量<b>${Math.floor(r.metal)} kg</b></div>
+    <div>硅岩燃料<b>${Math.floor(r.siliconFuel||0)} kg</b></div>
     <div>机器人<b>${Core.robots} 台</b></div>
     <div>已造设施<b>${Object.keys(Core.buildings).filter(k=>Core.lvl(k)>0).length} 座</b></div>
     <div>抵达星球<b>${Core.visitedPlanets.size}/${Core.planets.length}</b></div>
@@ -1515,10 +1644,11 @@ function restartGame(){
   Core.time=0; Core.day=1; Core._picked=null; Core.planet=START_PLANET;
   // M3-4：按选中的难度预设重建四维
   rebuildGalaxyFromDiff();
-  Core.resources={ metal:600, organics:400, energy:20, fuel:120, water:6, oxygen:15, food:7000 };
+  Core.resources={ metal:600, organics:400, energy:20, fuel:120, water:6, oxygen:15, food:7000, silicon:0, siliconFuel:0 };
   Core.vitals={ oxygen:18, water:12, food:9000, fatigue:0, mental:0, temperature:60, comfort:50 };
   Core.buildings={}; Core.robots=3; Core.visitedPlanets.clear();
   Core.planetStash={}; Core.cargoManifest=null;  // M2-3 分片/装载复位
+  Core.starmap={ stage:-1, finished:false };      // M4-2 星门状态机：-1 未启动，0/1/2 阶段，finish=已点火
   Core.eventLog=[]; Core._pendingEvent=null; // M3-2 事件日志
   Core.solarDebuff=1; Core.solarDebuffHours=0;
   Core.gridHalfHours=0;
@@ -1790,6 +1920,9 @@ function exitGoal(){ $('goalScreen').classList.add('hidden'); hudShow(); }
   // M3-5：引导目标面板
   $('btnGoalAll').addEventListener('click',enterGoal);
   $('btnGoalBack').addEventListener('click',exitGoal);
+  // M4-2：星门终局
+  $('btnStarmap').addEventListener('click',enterStarmap);
+  $('btnStarmapBack').addEventListener('click',exitStarmap);
   $('btnBuildBack').addEventListener('click',exitBuild);
   $('btnStorageBack').addEventListener('click',exitStorage);
   $('btnMapBack').addEventListener('click',exitMap);
@@ -1953,7 +2086,7 @@ function confirmTravelWithCargo(){
   } else {
     // 首次抵达新星球：空基地 + 基础起始资源
     Core.buildings = {};
-    Core.resources = { metal:0, organics:0, energy:0, fuel:0, water:0, oxygen:0, food:0 };
+    Core.resources = { metal:0, organics:0, energy:0, fuel:0, water:0, oxygen:0, food:0, silicon:0, siliconFuel:0 };
   }
 
   // 5. 飞船装载的资源卸到目标星球地面
@@ -1967,8 +2100,6 @@ function confirmTravelWithCargo(){
   Core._picked=target;
   Core.cargoManifest=null;
 
-  // 胜利判定
-  const all=Core.planets.every(pl=>Core.visitedPlanets.has(pl.name));
   toast(`🚀 跃迁成功，抵达 ${target.emoji} ${target.name}！`);
 
   // 7. 一次性场景重启（setTimeout 确保不在当前帧内触发，避免 Phaser 状态机冲突）
@@ -1979,8 +2110,6 @@ function confirmTravelWithCargo(){
     if(game){ game.scene.stop('Play'); game.scene.start('Play'); }
     _traveling=false;  // 解锁
   }, 800);
-
-  if(all){ Core.won=true; setTimeout(()=>showEnd('win'), 1600); }
 }
 
 /* ---------- M3-2 随机事件引擎 ---------- */

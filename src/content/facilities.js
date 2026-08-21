@@ -37,6 +37,10 @@
     signal: { key:'signal', name:'信号塔', emoji:'📶', icon:'📶', desc:'向深空发射星际信标，解锁被宜居/科技门槛锁定的高价值星球。每级信号强度 +1，最多覆盖 5 级。',
       base: { cost:{ metal:360, organics:80 }, signal:1 }, rateLabel:'信号', rateUnit:'强度+',
       needEnergy:2, grid:{ w:1, h:1 } },
+    // M4-2 硅岩精炼器：开采硅岩矿，产出星门点火所需的特殊燃料「硅岩」
+    silicon: { key:'silicon', name:'硅岩精炼器', emoji:'🥽', icon:'🔧', desc:'开采并精炼稀有「硅岩」矿藏——星门点火的特殊燃料来源。每级产能提升，需接电网。',
+      base: { cost:{ metal:520, organics:160 }, silicon:1.2 }, rateLabel:'产硅岩', rateUnit:'kg/天',
+      needEnergy:5, grid:{ w:1, h:1 } },
   };
 
   // 每级放大系数
