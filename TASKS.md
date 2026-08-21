@@ -159,6 +159,7 @@ node -e "require('./src/content/registry.js');require('./src/content/balancing.j
 
 ## 阶段 M5 · 收尾
 - **M5-1 性能优化**：程序化纹理 + 避免实时 Canvas 重绘；存档迁移兼容（DESIGN §11.3、§13）。
+  - **进行中**：程序化纹理已满足（makeTextures 无外部资源）；HUD 体征卡刷新由每帧改为 ~10fps 节流，降低主循环 DOM 压力（`renderHudResources` 为空函数已确认无残留开销）。存档迁移兼容在数据层已具备（save.js 带 CUR_VERSION/迁移/自检通过）；但 SimSave 尚未接入游戏 Core 运行态的存/读档（续玩入口），作为后续接入项。
 - **M5-2 全流程 playtest**：每里程碑后执行 `trae-remote-official:game-studio:game-playtest` 冒烟/截图/structured 缺陷报告（DESIGN §12）。
 - **M5-3 外发试玩与打磨**：数据/美术/性能收尾。
 

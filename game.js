@@ -13,6 +13,8 @@ const rand = (a, b) => a + Math.random() * (b - a);
 
 // M3-5：引导目标卡每秒刷新计数器（全局，PlayScene.update 内累加；避免每帧 DOM 写入）
 let _goalTick = 0;
+// M5-1 性能：HUD 体征卡刷新节流(~10fps)，避免每帧 DOM 写入拖慢主循环
+let _hudStatsT = 0;
 
 /* ---------------- 资源与数学常量（全部来自数据层 content/*，Design §14） ---------------- */
 /* 数据层读取辅助：给定分区与提取函数，缺数据时抛错提示（由启动自检保证数据完整） */
@@ -770,7 +772,9 @@ class PlayScene extends Phaser.Scene {
       }
     }
 
-    renderHudStats(d);
+    // M5-1 性能：HUD 体征卡节流到 ~10fps（100ms），降低每帧 DOM 压力
+    _hudStatsT += d;
+    if(_hudStatsT >= 0.1){ _hudStatsT = 0; renderHudStats(d); }
     renderHudResources();
   }
 
