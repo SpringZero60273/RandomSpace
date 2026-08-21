@@ -295,6 +295,25 @@ function makeTextures(scene, palette){
     g.generateTexture('starsTex',48,48); g.destroy();
   }
 
+  // M4-4 像素特效贴图：1) 单像素点(白色，供粒子爆发 tint) 2) 柔和径向辉光(ADD 混合用)
+  {
+    const g=scene.make.graphics({x:0,y:0});
+    g.fillStyle(0xffffff,1).fillRect(0,0,3,3);
+    g.generateTexture('px',3,3); g.destroy();
+  }
+  {
+    const c=scene.textures.createCanvas('glowTex',64,64);
+    if(c){
+      const ctx=c.getContext(), R=32;
+      const grad=ctx.createRadialGradient(R,R,0,R,R,R);
+      grad.addColorStop(0,'rgba(155,198,255,1)');
+      grad.addColorStop(.5,'rgba(88,196,255,.45)');
+      grad.addColorStop(1,'rgba(88,196,255,0)');
+      ctx.fillStyle=grad; ctx.fillRect(0,0,64,64);
+      c.refresh();
+    }
+  }
+
   // —— 宇航员（待机正面：头盔+护目镜+太空服）—— 16×16 → ×3
   const astro=[
     '....AAAA....',
@@ -544,6 +563,8 @@ class PlayScene extends Phaser.Scene {
     scene.input.on('pointerup',()=>{ if(Core._placing) scene._clickJustPressed=true; });
     // 机器人实例数组（避免原型共享跨场景残留）
     scene.robots=[];
+    // M4-4 电力覆盖辉光圈 + 无人机尾迹节流
+    scene._pwr=[]; scene._pwrT=0; scene._drfT=0;
 
     hudShow();
     Core.running=true; Core.died=false; Core.won=false;
@@ -734,6 +755,18 @@ class PlayScene extends Phaser.Scene {
 
     // 无人机飞行 / 冷却结算
     this._updateDrone(d);
+
+    // ===== M4-4 动效：电力覆盖辉光（节流 150ms）+ 无人机推进尾迹 =====
+    scene._pwrT += d;
+    if(scene._pwrT >= 0.15){ scene._pwrT = 0; syncPowerFx(scene, d); }
+    if(scene.droneSpr && scene.droneSpr.visible && Core.drone.state!=='idle'){
+      scene._drfT += d;
+      if(scene._drfT >= 0.13){
+        scene._drfT = 0;
+        pixelBurst(scene, scene.droneSpr.x+rand(-5,5), scene.droneSpr.y+rand(-5,5),
+          { n:1, colors:[0x58c4ff,0x9bc6ff], up:false, spread:26, depth:15 });
+      }
+    }
 
     renderHudStats(d);
     renderHudResources();
@@ -976,6 +1009,43 @@ function maybeWarnOutOfRange(){
   if(now-_powerWarnT>6000){ _powerWarnT=now; toast('⚠ 有设施超出无线电力范围，无法运行'); }
 }
 
+/* ---- M4-4 像素粒子爆发（克制化能量/资源微特效，纯 Phaser 轻量实现）---- */
+// 在 (x,y) 爆发 n 个像素粒子，ADD 混合获得能量辉光观感，自动 tween 消亡回收
+function pixelBurst(scene,x,y,opt){
+  if(!scene || !scene.add) return;
+  opt=opt||{};
+  const n=opt.n||8, spread=opt.spread||70, up=opt.up!==false;
+  const colors=opt.colors||[0x58c4ff,0x9bc6ff];
+  for(let i=0;i<n;i++){
+    const p=scene.add.image(x,y,'px')
+      .setScale(rand(0.5,1.1)).setTint(colors[(Math.random()*colors.length)|0])
+      .setBlendMode(Phaser.BlendModes.ADD)
+      .setDepth(opt.depth!=null?opt.depth:30);
+    const a=Math.random()*Math.PI*2, rad=rand(spread*0.3,spread);
+    const vx=Math.cos(a)*rad, vy=Math.sin(a)*rad - (up? rand(40,110):0);
+    scene.tweens.add({targets:p,x:p.x+vx,y:p.y+vy,alpha:0,scale:0.05,
+      duration:rand(420,820),ease:'Quad.easeOut',onComplete:()=>p.destroy()});
+  }
+}
+// 无线电力覆盖可视化：为每个覆盖源的辉光圈标定到位，呼吸式淡蓝光晕（M4-4 展示无线电网）
+function syncPowerFx(scene, d){
+  if(!window.SimPower || !scene._pwr) return;
+  const srcs=SimPower.coverage;
+  while(scene._pwr.length<srcs.length){
+    scene._pwr.push(scene.add.image(0,0,'glowTex')
+      .setBlendMode(Phaser.BlendModes.ADD).setAlpha(0.09).setDepth(1));
+  }
+  while(scene._pwr.length>srcs.length){ const g=scene._pwr.pop(); g.destroy(); }
+  const t=Core.time;
+  for(let i=0;i<srcs.length;i++){
+    const s=srcs[i], g=scene._pwr[i];
+    g.setPosition(s.x,s.y);
+    g.setScale(clamp(s.r||300,30,460)/32);                    // glowTex 半径=32
+    g.setAlpha(0.06 + 0.045*Math.sin(t*0.7 + i*1.9));          // 呼吸
+    g.setVisible(true);
+  }
+}
+
 function clampVitals(){
   for(const k in VITALS_DEF){
     const d=VITALS_DEF[k];
@@ -1004,6 +1074,11 @@ function gatherPoint(scene, spr){
   // M3-5：引导目标：手动采集标记
   Core.everGathered = true;
   toast(`采集到 ${type==='metal'?'金属':'有机物'} ${amt.toFixed(0)} kg`);
+  // M4-4：采集瞬间像素粒子升腾（金属银蓝 / 有机物草绿）
+  pixelBurst(scene, spr.x, spr.y, {
+    n:10,
+    colors: type==='metal' ? [0xd8e2ff,0x9bc6ff] : [0x9befb6,0x6fe0a8],
+    up:true, spread:82, depth:10 });
   // 重新生成（采集量来自数据层）
   spr.setData('amount',rand(GATHER.amountMin,GATHER.amountMax));
 }
@@ -1267,6 +1342,13 @@ function confirmPlace(){
   if(st.k==='robot'){ Core.robots=Math.min(Core.robots+1, ROBOT_MAX); }
   cancelPlaceHook(true);
   toast(`🔨 ${FACILITIES[st.k].name} 已落座 (${cell.gx},${cell.gy})`);
+  // M4-4：落座成功像素粒子庆祝（清爽草绿）
+  try{
+    const sc=game.scene.getScene('Play');
+    const c=SimGrid.toWorld(cell.gx,cell.gy);
+    pixelBurst(sc, c.x+(st.w-1)*SimGrid.CELL/2, c.y+(st.h-1)*SimGrid.CELL/2,
+      { n:12, colors:[0x6fe0a8,0x9befb6,0xffffff], up:true, spread:90, depth:30 });
+  }catch(e){}
   refreshPlayRender();
 }
 // 结束放置模式（null=确认落座；false=取消）
@@ -1595,6 +1677,7 @@ function renderStarmap(){
     const afford = canPay(sg.cost);
     const card=document.createElement('div');
     card.className='facility-card';
+    if(active) card.classList.add('fx-flow');   // M4-4：当前可建设阶段套动态流光边框
     card.style.borderLeft = done?'4px solid #6fe0a8':(afford?'4px solid #58c4ff':'4px solid #ff9cb1');
     card.style.opacity = done?'0.75':'1';
     // 成本列表
@@ -1626,6 +1709,8 @@ function showEnd(type){
   hudHide(); $('endScreen').classList.add('show');
   $('endTitle').className='end-title '+(type==='win'?'win':'dead');
   $('endTitle').textContent=type==='win'?'星门打通，成功回归母星！':'生存失败';
+  // M4-4：胜利结算卡套上动态能量流光边框
+  $('endScreen').querySelector('.end-card').classList.toggle('fx-flow', type==='win');
   $('endSub').textContent=type==='win'?'你点起星门核心环，航路校准至母星坐标，阿瑞斯号踏上归途。':'生命体征崩溃，阿瑞斯号与你的远征就此终结。';
   const r=Core.resources, v=Core.vitals;
   $('endStats').innerHTML=`
@@ -1973,6 +2058,8 @@ function launchDrone(){
   Core.everDrone = true;
   scene.droneSpr.setVisible(true);
   scene.droneSpr.setPosition(BASE_R, BASE_R);
+  // M4-4：起飞瞬间像素爆裂
+  pixelBurst(scene, BASE_R, BASE_R, { n:14, colors:[0x58c4ff,0x9bc6ff], up:true, spread:110, depth:18 });
   toast('🛰 探索无人机已起飞，正在扫描资源……');
   renderDroneBtn();
 }
@@ -2101,6 +2188,18 @@ function confirmTravelWithCargo(){
   Core.cargoManifest=null;
 
   toast(`🚀 跃迁成功，抵达 ${target.emoji} ${target.name}！`);
+
+  // M4-4：跃迁瞬间摄影机闪光 + 飞船处像素爆裂
+  try{
+    const pscene=game.scene.getScene('Play');
+    if(pscene && pscene.cameras){
+      pscene.cameras.main.flash(500, 120, 196, 255);
+      pixelBurst(pscene,
+        pscene.ship? pscene.ship.x : WORLD_W-140,
+        pscene.ship? pscene.ship.y : WORLD_H-120,
+        { n:26, colors:[0x58c4ff,0x9bc6ff,0xffffff], up:true, spread:190, depth:20 });
+    }
+  }catch(e){}
 
   // 7. 一次性场景重启（setTimeout 确保不在当前帧内触发，避免 Phaser 状态机冲突）
   setTimeout(()=>{

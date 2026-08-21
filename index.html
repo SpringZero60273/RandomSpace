@@ -203,6 +203,34 @@
     .hud-bottom .fab{font-size:11px;padding:8px 9px;gap:4px;}
     .stat-head .stat-dot{width:7px;height:7px;}
   }
+
+  /* ============ M4-4 动效与特效（克制化微特效，纯 CSS/CSS 渐变优先，不抢像素世界）============ */
+  /* 尊重系统"减弱动效"偏好 */
+  @media (prefers-reduced-motion: reduce){
+    *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;}
+  }
+  /* 玻璃流光 sheen：按钮/徽章悬停时一道斜向光带扫过 */
+  .panel-btn,.fab{position:relative;overflow:hidden;}
+  .panel-btn::after,.fab::after{
+    content:"";position:absolute;top:-25%;left:-150%;width:55%;height:150%;
+    background:linear-gradient(105deg,transparent 0%,rgba(255,255,255,.09) 45%,rgba(255,255,255,.20) 50%,rgba(255,255,255,.09) 55%,transparent 100%);
+    transform:skewX(-20deg);pointer-events:none;
+  }
+  .panel-btn:hover::after,.fab:hover::after{left:165%;transition:left .6s ease;}
+  /* 能量流光边框：重点卡（胜利结算 / 星门当前阶段）动态辉光描边 */
+  @keyframes fxFlow{
+    0%,100%{border-color:rgba(88,196,255,.55);box-shadow:0 0 16px rgba(88,196,255,.22),var(--glass-inner),var(--shadow);}
+    50%{border-color:rgba(155,140,255,.72);box-shadow:0 0 26px rgba(155,140,255,.36),var(--glass-inner),var(--shadow);}
+  }
+  .fx-flow{animation:fxFlow 3.6s ease-in-out infinite;}
+  /* 像素扫描纹理：overlay/结算/地图画布叠加极低透明度横向扫描线（克制观感） */
+  .overlay-card,.end-card,.map-canvas-wrap{position:relative;}
+  .overlay-card::after,.end-card::after,.map-canvas-wrap::after{
+    content:"";position:absolute;inset:0;pointer-events:none;border-radius:inherit;opacity:.045;z-index:3;
+    background:repeating-linear-gradient(90deg,transparent 0 3px,rgba(140,196,255,.7) 3px 4px);
+  }
+  /* 危险态：体征卡临界时文字跟随红色呼吸（沿用 .critical .pulse） */
+  .stat-card.critical .stat-head{color:var(--danger);}
 </style>
 </head>
 <body>
@@ -419,7 +447,7 @@
 <script>
   // 本地脚本统一 cache-bust：改动 src/* 后增大 V，强制浏览器重取，避免启发式缓存旧脚本（M2-2 验证踩坑后根治）
   (function(){
-    var V=2026082113;
+    var V=2026082114;
     var files=[
       'src/content/registry.js','src/content/balancing.js','src/content/planets.js',
       'src/content/facilities.js','src/content/life.js','src/content/collect.js','src/content/drone.js','src/content/events.js',
