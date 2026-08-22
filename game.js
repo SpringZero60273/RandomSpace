@@ -1297,7 +1297,7 @@ class PlayScene extends Phaser.Scene {
     const interacting = scene._gatherWorkT>0;
     if(scene._gatherWorkT>0){ scene._gatherWorkT-=d; if(scene._gatherWorkT<0) scene._gatherWorkT=0; }
     const m = metabMult(sleeping, moving, interacting);
-    const gh = effD/3600;                                    // 本帧游戏小时
+    const gh = effD/60;                                      // 本帧游戏小时（本游戏 1 游戏小时 = 60 游戏秒）
     // M5-10 氧气：基础 250ml/分(=15000ml/h)，倍率→瓶%
     const o2pct = metabPctPerHour('oxygen', m.o2) * gh;
     const o2ml  = o2pct/100 * OXYGEN.capML;
@@ -1362,14 +1362,28 @@ class PlayScene extends Phaser.Scene {
     // 资源/球温取整
     clampVitals();
 
-    // 死亡判定（任一指标触底或过载）
-    if(Core.running){
-      if(Core.vitals.oxygen<=0||Core.vitals.water<=0||Core.vitals.food<=0
-        ||Core.vitals.temperature<=12               // M2-2 失温死亡
-        ||Core.vitals.fatigue>=100){
-        Core.running=false; Core.died=true;
-        showEnd('dead');
-      }
+    // ===== M5-10 健康值(HP)：唯一死亡条件 =====
+    if(Core.vitals.hp==null) Core.vitals.hp=100;
+    // 伤害来源：饱食/水分=0、咽喉缺氧；疲劳满（休眠时不因疲劳扣血）
+    const hpDmgSrc = (Core.vitals.food<=0) || (Core.vitals.water<=0) || (Core.vitals.oxygen<=0)
+      || (!sleeping && Core.vitals.fatigue>=100);
+    if(hpDmgSrc && Core.vitals.hp>0){
+      Core.hpDmgAcc = (Core.hpDmgAcc||0) + effD;            // 每分钟扣 1（本游戏 1 分钟 = 1 游戏秒）
+      if(Core.hpDmgAcc>=1){ Core.hpDmgAcc=0; Core.vitals.hp=Math.max(0, Core.vitals.hp-1); }
+    } else {
+      Core.hpDmgAcc = 0;
+    }
+    if(Core.vitals.hp<100){
+      Core.hpRepAcc = (Core.hpRepAcc||0) + effD;            // 每 5 分钟回复 1 点（不满时）
+      if(Core.hpRepAcc>=5){ Core.hpRepAcc-=5; Core.vitals.hp=Math.min(100, Core.vitals.hp+1); }
+    } else {
+      Core.hpRepAcc = 0;
+    }
+
+    // 死亡判定：仅当 健康值(HP) 归零才游戏失败
+    if(Core.running && (Core.vitals.hp||100)<=0){
+      Core.running=false; Core.died=true;
+      showEnd('dead');
     }
 
     // 交互读条进度（M5-7：现实读条完成后跳跃交互时间）
@@ -1411,6 +1425,7 @@ class PlayScene extends Phaser.Scene {
       if(scene._findNearestPending) scene._findNearestPending();
     }
     renderHudResources();
+    tickResMonitor(d);            // M5-10 资源变化监测
   }
 
   _buildBackground(){
@@ -1816,6 +1831,82 @@ function storeAdd(key, amt){
   if(window.SimStorage) SimStorage.add(Core.resources, key, amt);
   else if(Core.resources[key]!==undefined) Core.resources[key]+=amt;
 }
+// ===== M5-10 资源变化监测：记录过去 1 游戏小时内的产出/消耗/净变化 =====
+const RES_MONITOR_KEYS=['metal','organics','water','oxygen','fuel','energy','silicon'];
+const _resPrev={}, _resBuckets=[];
+let _resBucketSec=0, _resAcc=null;
+function initResMonitor(){
+  _resBuckets.length=0; _resAcc=null; _resBucketSec=0;
+  for(const k of RES_MONITOR_KEYS) _resPrev[k]=Core.resources[k]||0;
+}
+// 每帧累计各资源增减 → 按 1 现实秒分桶（桶带游戏时间戳，用于"过去1小时"窗口）
+function tickResMonitor(d, sleeping){
+  if(!Core.running) return;
+  if(!_resAcc){ _resAcc={ in:{}, out:{} }; }
+  for(const k of RES_MONITOR_KEYS){
+    const cur=Core.resources[k]||0, prev=_resPrev[k]||0, diff=cur-prev;
+    _resPrev[k]=cur;
+    if(diff>0) _resAcc.in[k]=(_resAcc.in[k]||0)+diff;
+    else if(diff<0) _resAcc.out[k]=(_resAcc.out[k]||0)-diff;
+  }
+  _resBucketSec += d;
+  if(_resBucketSec >= 1){
+    _resBucketSec = 0;
+    _resBuckets.push({ t:Core.time, in:_resAcc.in, out:_resAcc.out });
+    _resAcc = null;
+    while(_resBuckets.length>240) _resBuckets.shift();   // 留存约 4 分钟现实时间，足够覆盖 1 游戏小时（含休眠加速）
+  }
+}
+// 汇总"过去 1 游戏小时(=60 游戏秒)"窗口内的产出/消耗
+function resChangeLastHour(){
+  const w0 = Core.time - 60, agg={ in:{}, out:{} };
+  for(const b of _resBuckets){
+    if(b.t < w0) continue;
+    for(const k in b.in) agg.in[k]=(agg.in[k]||0)+b.in[k];
+    for(const k in b.out) agg.out[k]=(agg.out[k]||0)+b.out[k];
+  }
+  return agg;
+}
+// 资源监测面板（新界面；灰色半透明主题）
+function enterResMonitor(){
+  hudHide(); $('resMonitorScreen').classList.remove('hidden');
+  renderResMonitor();
+}
+function exitResMonitor(){
+  $('resMonitorScreen').classList.add('hidden'); hudShow();
+}
+function renderResMonitor(){
+  const body=$('resMonBody'); if(!body) return;
+  const agg=resChangeLastHour();
+  const header=$('resMonHead');
+  if(header) header.innerHTML = `过去 <b>1 游戏小时</b> 资源变化`;
+  const rows=[];
+  let maxAbs=0;
+  // 先算净变化用于排序与前缀
+  const net={};
+  for(const k of RES_MONITOR_KEYS){
+    const tin=agg.in[k]||0, tout=agg.out[k]||0;
+    net[k]=tin-tout;
+    maxAbs=Math.max(maxAbs, Math.abs(tin), Math.abs(tout));
+  }
+  // 按总体活跃度降序展示
+  const order=[...RES_MONITOR_KEYS].sort((a,b)=> (Math.abs(net[b])-Math.abs(net[a])));
+  for(const k of order){
+    const tin=agg.in[k]||0, tout=agg.out[k]||0;
+    const width = maxAbs>0 ? Math.max(2, Math.abs(net[k])/maxAbs*100) : 0;
+    const ic = {metal:'🟤',organics:'🌿',water:'💧',oxygen:'🫁',fuel:'⛽',energy:'⚡',silicon:'💠'}[k]||k;
+    const netStr = net[k]>=0 ? `+${fmtResVal(k,net[k])}` : `-${fmtResVal(k,-net[k])}`;
+    rows.push(`<div class="rm-row">
+      <div class="rm-top"><span class="rm-name">${ic} ${RES_LABEL[k]||k}</span>
+        <span class="rm-net ${net[k]>=0?'up':'down'}">${netStr} ${Core.resUnit[k]||''}</span></div>
+      <div class="rm-bar"><i class="${net[k]>=0?'up':'down'}" style="width:${width}%;"></i></div>
+      <div class="rm-sub">产 <b class="up">+${fmtResVal(k,tin)}</b> · 耗 <b class="down">-${fmtResVal(k,tout)}</b> · 净 ${netStr}</div>
+    </div>`);
+  }
+  body.innerHTML = rows.join('') || '<div class="drone-empty">暂无数据</div>';
+}
+const RES_LABEL={ metal:'金属', organics:'有机物', water:'水分', oxygen:'氧气', fuel:'燃料', energy:'能量', silicon:'硅岩' };
+
 // 重建覆盖源：主基地原点 + 每座已建塔
 function rebuildPowerSources(){
   if(!window.SimPower) return;
@@ -1945,8 +2036,44 @@ function gatherPoint(scene, spr){
 function hudShow(){ $('hud').classList.remove('hidden'); }
 function hudHide(){ $('hud').classList.add('hidden'); }
 
-// 宇航员主属性（M5-3 面板四项）
-const PANEL_KEYS=['oxygen','water','food','fatigue'];
+// 宇航员主属性（M5-3 面板四项；M5-10 增补 HP）
+const PANEL_KEYS=['hp','oxygen','water','food','fatigue'];
+// M5-10 状态条悬浮浮窗：鼠标移入属性条在旁边显示详细数据
+function astroTipHtml(k){
+  const V=VITALS_DEF[k], now=Core.vitals[k]||0;
+  if(k==='hp'){
+    const fa=Core.vitals.fatigue||0, wa=Core.vitals.water||0, fo=Core.vitals.food||0, o2=Core.vitals.oxygen||0;
+    const dmg=[];
+    if(fo<=0) dmg.push('饱食为0');
+    if(wa<=0) dmg.push('水分为0');
+    if(o2<=0) dmg.push('缺氧');
+    if(fa>=100) dmg.push('疲劳满');
+    return `生命 <b>${now.toFixed(0)}/100</b><br>`+
+      `&#8987 每 5 分钟回复 1 点（不满时）<br>`+
+      `&#10060 ${dmg.length? ('正在扣血：'+dmg.join('、')):'暂无伤害来源 · 每分钟-1'}；(HP=0 才死亡，休眠时不因疲劳扣血)`;
+  }
+  if(k==='oxygen'){
+    const stock=Core.resources.oxygen||0;
+    return `氧气（自带瓶）<b>${now.toFixed(0)}%</b> = ${(now/100*OXYGEN.capML).toFixed(0)} ml / ${OXYGEN.capML} ml<br>`+
+      `基地氧库 <b>${fmtResVal('oxygen',stock)}</b> ${Core.resUnit.oxygen||'ml'}<br>`+
+      `消耗：基础 250ml/分，运动/交互×2，休眠×0.5<br>舱内呼吸氧库恒回满，出舱只用自带瓶`;
+  }
+  if(k==='water'){
+    return `水分 <b>${now.toFixed(1)}%</b> = ${(now/100*METAB.water.capGram).toFixed(0)} g / ${METAB.water.capGram} g<br>`+
+      `消耗：基础 100g/h，交互×2，休眠×0.5<br>饮水按缺量补满并耗仓库水`;
+  }
+  if(k==='food'){
+    return `饱食 <b>${now.toFixed(1)}%</b> = ${(now/100*METAB.food.capGram).toFixed(0)} g / ${METAB.food.capGram} g<br>`+
+      `消耗：基础 80g/h，运动/交互×2，休眠×0.5<br>食物合成机直接耗有机物补满`;
+  }
+  if(k==='fatigue'){
+    const cmf=Core.vitals.comfort||0;
+    const est=Math.ceil((now||0)/((1+cmf/100)*PROGRESS.sleepFatiguePerHour));
+    return `疲劳 <b>${now.toFixed(0)}%</b>（满值触发扣血）<br>`+
+      `休眠预计 <b>${est}</b> 游戏小时（疲劳÷[12.5%×(1+舒适/100)]向上取整）<br>休眠时时间×加速，水/饱食<10%强制醒来`;
+  }
+  return V?`${V.label} ${now.toFixed(0)}%`:'';
+}
 function buildAstroDom(){
   const box=$('astroContent'); if(!box) return; box.innerHTML='';
   for(const k of PANEL_KEYS){
@@ -1955,15 +2082,24 @@ function buildAstroDom(){
     row.innerHTML=`<span class="lbl">${d.label}</span>
       <div class="astro-bar"><i style="background:${d.color}"></i></div>
       <span class="val"></span>`;
+    // M5-10 悬浮浮窗
+    row.addEventListener('mouseenter',()=>showAstroTip(row,k));
+    row.addEventListener('mousemove',(e)=>moveAstroTip(e));
+    row.addEventListener('mouseleave',hideAstroTip);
     box.appendChild(row);
   }
 }
+function showAstroTip(row,k){ const t=$('astroTip'); if(!t) return; t.innerHTML=astroTipHtml(k); t.style.display='block'; }
+function moveAstroTip(e){ const t=$('astroTip'); if(!t) return; const pad=14; t.style.left=(e.clientX+pad)+'px'; t.style.top=(e.clientY+pad)+'px'; }
+function hideAstroTip(){ const t=$('astroTip'); if(t) t.style.display='none'; }
 function renderHudStats(){
+  if(Core.vitals.hp==null) Core.vitals.hp=100;
   if(!$('astroContent').children.length) buildAstroDom();
   for(const k of PANEL_KEYS){
     const d=VITALS_DEF[k], row=$('astroContent').querySelector(`[data-k="${k}"]`);
     if(!row) continue;
-    const val=Core.vitals[k]||0;
+    let val=Core.vitals[k]||0;
+    if(k==='hp' && val==null) val=100;
     row.querySelector('.val').textContent=val.toFixed(0)+'%';
     const fill=row.querySelector('.astro-bar i');
     fill.style.width=clamp(val,0,100)+'%';
@@ -2254,7 +2390,7 @@ function renderDronePanel(){
     const head=document.createElement('div'); head.className='drone-station-head';
     head.innerHTML = `<span style="font-size:20px">🛠</span> 无人机站 ${b?`#${idx+1}`:''}
       <span class="facility-lv">Lv.${lvl}</span>
-      <span style="font-size:11px;color:var(--ink-dim);font-weight:400;margin-left:auto">采集 ×${multPer(lvl).toFixed(1)} · 探索 +${gainPer(lvl).toFixed(2)}%/趟</span>`;
+      <span style="font-size:11px;color:#64759a;font-weight:400;margin-left:auto">采集 ×${multPer(lvl).toFixed(1)} · 探索 +${gainPer(lvl).toFixed(2)}%/趟</span>`;
     card.appendChild(head);
     card.appendChild(renderCollectRow(st, id));
     card.appendChild(renderExploreRow(st, id));
@@ -2271,7 +2407,7 @@ function renderCollectRow(st, id){
   row.innerHTML = `
     <div class="drone-emoji">🚁</div>
     <div class="drone-info">
-      <div class="di-name">采集无人机 <span style="font-size:10px;color:var(--ink-dim)">飞行器</span> ${stTxt}</div>
+      <div class="di-name">采集无人机 <span style="font-size:10px;color:#8494b8">飞行器</span> ${stTxt}</div>
       <div class="di-bar"><i style="width:${c.battery.toFixed(0)}%;background:${barCol}"></i></div>
       <div class="di-sub"><span>电量 <b>${c.battery.toFixed(0)}%</b></span>
         <span>外出 <b>${hours}/${DRONE_STATION.tripHours}h</b></span>
@@ -2294,7 +2430,7 @@ function renderExploreRow(st, id){
   row.innerHTML = `
     <div class="drone-emoji">🚜</div>
     <div class="drone-info">
-      <div class="di-name">探索无人机 <span style="font-size:10px;color:var(--ink-dim)">履带车</span> ${stTxt}</div>
+      <div class="di-name">探索无人机 <span style="font-size:10px;color:#8494b8">履带车</span> ${stTxt}</div>
       <div class="di-bar"><i style="width:${e.battery.toFixed(0)}%;background:${barCol}"></i></div>
       <div class="di-sub"><span>电量 <b>${e.battery.toFixed(0)}%</b></span>
         <span>外出 <b>${hours}/${DRONE_STATION.tripHours}h</b></span>
@@ -2917,6 +3053,8 @@ function restartGame(){
   Core.planet = (Core.planets&&Core.planets[0]) || START_PLANET;
   Core.resources={ metal:600, organics:20, energy:20, fuel:120, water:20, oxygen:OXYGEN.initialML, silicon:0, siliconFuel:0 };
   Core.vitals=Object.assign({}, START_LIFE);   // M4-1 起始生命缓冲来自数据层
+  Core.hpDmgAcc=0; Core.hpRepAcc=0;                // M5-10 HP 累积复位
+  initResMonitor();                                 // M5-10 资源变化监测复位
   Core.wind=2.0; Core.windT=WIND_CFG.changeSec;      // M5-5 风速(m/s)复位
   Core.robotCtrlT=0;                                  // M5-5 无人采集机远程操控增益复位
   Core.buildings={}; Core.robots=0; Core.stations={}; Core.visitedPlanets.clear();
@@ -3373,6 +3511,9 @@ function exitGoal(){ $('goalScreen').classList.add('hidden'); hudShow(); }
   $('btnPower').addEventListener('click',enterPower);
   $('btnPowerBack').addEventListener('click',exitPower);
   $('btnRange').addEventListener('click',togglePowerRange);
+  // M5-10 资源变化监测面板（底部按钮开启）
+  $('btnStats').addEventListener('click',enterResMonitor);
+  $('btnResMonBack').addEventListener('click',exitResMonitor);
   // M3-5：引导目标面板
   $('btnGoalAll').addEventListener('click',enterGoal);
   $('btnGoalBack').addEventListener('click',exitGoal);
@@ -3420,6 +3561,7 @@ function initHudAdaptive(){
     btnBuild:()=>enterBuild(), btnMap:()=>enterMap(),
     btnStorage:()=>enterStorage(), btnLog:()=>openEventLog(), btnStarmap:()=>enterStarmap(),
     btnTravelQuick:()=>addFuel(), btnSave:()=>exportSaveFile(), btnExit:()=>exitGame(),
+    btnStats:()=>enterResMonitor(),
   };
   const btns=Array.from(bar.querySelectorAll('button.fab')).filter(b=>b.id!=='btnMore');
   const coreIds=['btnBuild','btnMap'];                        // 核心项永远留在底栏
@@ -3794,8 +3936,8 @@ function applyEffect(eff, ctx){
   if(eff.life){
     for(const k in eff.life){
       const v = eff.life[k];
-      // k 与现 life.js 对应：fatigue/hp/oxygen/temperature/comfort/hunger（非 hp 走 Core.life）
-      if(k==='hp'){ Core.life.hp = clamp((Core.life.hp||100)+v,0,Core.life.max||100); lines.push(`生命体征${v>0?'+':''}${v}`); }
+      // k 与现 life.js 对应：fatigue/hp/oxygen/temperature/comfort/hunger（M5-10 hp 走 Core.vitals.hp）
+      if(k==='hp'){ if(Core.vitals.hp==null) Core.vitals.hp=100; Core.vitals.hp = clamp((Core.vitals.hp||100)+v,0,100); lines.push(`生命${v>0?'+':''}${v}`); }
       else if(k==='fatigue'){ Core.life.fatigue = clamp((Core.life.fatigue||0)+v,0,Core.life.maxFatigue||100); lines.push(v>=0?`疲劳+${v}`:`精力恢复${-v}`); }
       else if(Core.life[k] != null){
         const maxKey = (k==='comfort'||k==='temperature'||k==='oxygen'||k==='hunger') ? Core.life : {};

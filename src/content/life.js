@@ -25,6 +25,10 @@
     fatigue:{ init:0, max:100, label:'疲劳', unit:'%', color:'#9b8cff', mode:'max',
       // 恒定上升；M5-6 提升基准为 1%/游戏小时，交互(建造/采集等)期间另按 6.25%/小时加速
       rise:24, sleepHours:8 },
+    hp:{ init:100, max:100, label:'生命', unit:'%', color:'#7dd3a8', mode:'min',
+      // M5-10 健康值(HP)：总值 100。不满时每 5 分钟回复 1 点；
+      // 饱食/水分=0、疲劳满、咽喉缺氧时每分钟 -1；仅 HP=0 才死亡（休眠时不因疲劳扣减）。
+    },
     // ---------- 次级（机制保留，不占主面板）----------
     temperature:{ init:60, max:100, label:'温度', unit:'°', min:0, color:'#ff922b', mode:'min' },
     comfort:{ init:0, max:100, label:'舒适度', unit:'%', color:'#ffd43b', mode:'min' },

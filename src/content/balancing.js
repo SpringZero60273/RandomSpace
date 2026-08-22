@@ -20,7 +20,7 @@
   // M5-3：生命改宇航员面板 % 制（氧/水/饱食/疲劳），以下与 life.js 的 init 对齐
   const START = {
     // M5-7 去除精神；舒适度初始 0（睡眠加成 1.0x，每点舒适 +0.01）
-    life:   { oxygen: 80, water: 75, food: 75, fatigue: 0, temperature: 60, comfort: 0 },
+    life:   { oxygen: 80, water: 75, food: 75, fatigue: 0, hp:100, temperature: 60, comfort: 0 },
     // M5-10 去除"食物"资源；有机物/纯水 起始 20kg；氧气起始 7200000ml(liquidO2 为 sim 层示意)
     stocks: { metal: 600, organics: 20, rawWater: 12, pureWater: 20,
               liquidO2: 7200, fuel: 120, hydrogen: 0, rareOre: 0, propellant: 0 },
@@ -176,12 +176,12 @@
     manualHours: 4,         // 手动操控持续(游戏小时)
   };
 
-  // M5-7 交互读条（现实秒）：默认 5s，采集 10s，休眠特殊
-  // M5-8 休眠：现实 1s = 游戏 30 分钟（时间流逝加快），疲劳按每小时 12.5%×舒适系数 恢复
+  // M5-10 休眠：本游戏 1 游戏小时 = 60 游戏秒。"现实1秒=游戏30分钟"即 1 现实秒推进 30 游戏秒(timeScale=30)。
+  // 疲劳按每小时 12.5%×舒适系数 恢复；睡眠时长 = 当前疲劳/((1+舒适/100)×12.5)，向上取整游戏小时。
   const PROGRESS = {
     defaultSec: 5,          // 默认交互读条(现实秒)
     gatherSec: 10,          // 采集读条(现实秒)
-    sleepRealSecPerGameSec: 1800,  // 休眠时间加速：现实1秒 = 游戏30分钟 = 1800 游戏秒
+    sleepRealSecPerGameSec: 30,   // 休眠时间加速：现实1秒 = 游戏30分钟 = 30 游戏秒
     sleepFatiguePerHour: 12.5,     // 休眠每游戏小时恢复疲劳(%)，乘舒适系数(1 + 舒适*0.01)
     sleepWakeThreshold: 10,        // 休眠中水/饱食任一低于该% → 强制醒来
   };

@@ -230,6 +230,47 @@
   .power-cell .pc-name{font-size:11px;color:var(--ink-dim);margin:6px 0 4px;}
   .power-cell .pc-val{font-size:14px;font-weight:800;color:#fff;font-variant-numeric:tabular-nums;}
 
+  /* ============ M5-10 灰白半透明主题（无人机/电网/资源监测） ============ */
+  .screen.light{background:linear-gradient(160deg,#f4f6fa 0%,#e7ecf3 55%,#dde3ee 100%);}
+  .screen.light .build-header{background:rgba(250,252,255,.6);border-color:rgba(30,40,70,.14);}
+  .screen.light .build-header h2{color:#22304d;}
+  .screen.light .build-res,.screen.light .facility-lv{color:#5b6a89;}
+  .screen.light .build-res b{color:#22304d;}
+  .screen.light .panel-btn.soft{background:rgba(255,255,255,.68);color:#22304d;border:1px solid rgba(40,54,90,.2);box-shadow:0 1px 4px rgba(30,40,70,.08);}
+  .screen.light .panel-btn.soft:hover{border-color:rgba(40,70,120,.35);}
+  .screen.light .drone-station-card,
+  .screen.light .power-cell,
+  .screen.light .rm-card,
+  .screen.light .facility-card{background:rgba(255,255,255,.66);border:1px solid rgba(30,40,70,.13);box-shadow:0 2px 10px rgba(20,30,60,.08);}
+  .screen.light .drone-station-head{color:#22304d;}
+  .screen.light .drone-row{background:rgba(255,255,255,.5);border-color:rgba(30,40,70,.1);}
+  .screen.light .drone-emoji{background:rgba(255,255,255,.74);border-color:rgba(40,54,90,.18);}
+  .screen.light .drone-info .di-name{color:#22304d;}
+  .screen.light .drone-info .di-sub,.screen.light .drone-empty{color:#5b6a89;}
+  .screen.light .drone-info .di-sub b{color:#2b6e4f;}
+  .screen.light .di-name .st.out{background:rgba(88,196,255,.16);color:#1163a8;}
+  .screen.light .di-name .st.charge{background:rgba(255,206,107,.2);color:#8a6a10;}
+  .screen.light .drone-manual .panel-btn{background:rgba(255,255,255,.74);color:#22304d;border:1px solid rgba(40,54,90,.2);}
+  .screen.light .drone-manual .panel-btn.on{background:rgba(88,196,255,.2);color:#0f5f9e;border-color:#3aa5e8;}
+  .screen.light .power-cell .pc-name{color:#5b6a89;}
+  .screen.light .power-cell .pc-val{color:#22304d;}
+  .screen.light .facility-name{color:#22304d;}
+
+  /* ============ M5-10 资源变化监测条 ============ */
+  .rm-row{padding:14px 16px;border-radius:14px;background:rgba(255,255,255,.5);border:1px solid rgba(30,40,70,.1);display:flex;flex-direction:column;gap:7px;box-shadow:0 2px 10px rgba(20,30,60,.05);}
+  .rm-top{display:flex;align-items:center;justify-content:space-between;gap:10px;}
+  .rm-name{font-size:13px;font-weight:700;color:#22304d;}
+  .rm-net{font-size:14px;font-weight:800;font-variant-numeric:tabular-nums;}
+  .rm-net.up{color:#1f9d63;}
+  .rm-net.down{color:#d6436b;}
+  .rm-bar{height:8px;background:rgba(40,54,90,.08);border-radius:6px;overflow:hidden;}
+  .rm-bar i{display:block;height:100%;border-radius:6px;}
+  .rm-bar i.up{background:linear-gradient(90deg,#3fc07e,#7ee0ad);}
+  .rm-bar i.down{background:linear-gradient(90deg,#e2607f,#ff8fa5);}
+  .rm-sub{font-size:11px;color:#5b6a89;display:flex;gap:10px;flex-wrap:wrap;}
+  .rm-sub b.up{color:#1f9d63;}
+  .rm-sub b.down{color:#d6436b;}
+
   /* ============ 星球地图界面 ============ */
   .map-header{position:relative;z-index:2;display:flex;align-items:center;gap:14px;padding:18px 22px;border-bottom:1px solid var(--glass-line);background:var(--glass-header);backdrop-filter:blur(var(--glass-blur));box-shadow:var(--glass-inner);}
   .map-header h2{font-size:20px;letter-spacing:.05em;}
@@ -478,6 +519,8 @@
       <div class="astro-sub" id="astroSub"></div>
     </div>
   </div>
+  <!-- M5-10 宇航员状态条悬浮浮窗：鼠标移入属性条时，在旁显示详细数据 -->
+  <div id="astroTip" style="display:none;position:fixed;z-index:70;pointer-events:none;max-width:280px;padding:9px 12px;font-size:12px;line-height:1.6;color:#22304d;background:rgba(244,248,252,.92);border:1px solid rgba(40,54,90,.22);border-radius:10px;box-shadow:0 6px 18px rgba(20,30,60,.25);"></div>
   <!-- M3-5 引导目标卡（可收起，右上） -->
   <div id="goalCard" class="collapsible">
     <div class="gc-head">
@@ -513,6 +556,7 @@
     <button class="fab soft" id="btnStorage" title="查看无限仓库库存">📦 仓库</button>
     <button class="fab soft" id="btnPower" title="查看电网网络信息（发电/耗电/蓄电）">⚡ 电网</button>
     <button class="fab soft" id="btnRange" title="切换显示/隐藏无线供电范围（淡蓝方块）">📡 范围</button>
+    <button class="fab soft" id="btnStats" title="资源变化监测（过去1游戏小时）">📊 资源</button>
     <button class="fab soft" id="btnLog" title="查看事件日志">📖 日志</button>
     <button class="fab soft" id="btnStarmap" title="建设星门，回归母星终局">✦ 星门</button>
     <button class="fab soft" id="btnTravelQuick" title="跃迁到星系地图更省资源">⛽ 燃料</button>
@@ -543,8 +587,8 @@
   <div class="build-body" id="starmapBody" style="grid-template-columns:1fr;"></div>
 </div>
 
-<!-- ================= M5-7 无人机管理界面 ================= -->
-<div id="droneScreen" class="screen hidden">
+<!-- ================= M5-7 无人机管理界面（M5-10 灰白半透明主题） ================= -->
+<div id="droneScreen" class="screen hidden light">
   <div class="build-header">
     <button class="panel-btn soft back-btn" id="btnDroneBack">← 返回基地</button>
     <h2>🖥 无人机管理</h2>
@@ -553,14 +597,24 @@
   <div class="build-body" id="droneBody" style="grid-template-columns:1fr;align-content:start;"></div>
 </div>
 
-<!-- ================= M5-8 电网网络界面 ================= -->
-<div id="powerScreen" class="screen hidden">
+<!-- ================= M5-8 电网网络界面（M5-10 灰白半透明主题） ================= -->
+<div id="powerScreen" class="screen hidden light">
   <div class="build-header">
     <button class="panel-btn soft back-btn" id="btnPowerBack">← 返回基地</button>
     <h2>⚡ 电网网络</h2>
     <div class="build-res" id="powerRes" style="margin-left:auto"></div>
   </div>
   <div class="build-body" id="powerBody" style="grid-template-columns:1fr;align-content:start;"></div>
+</div>
+
+<!-- ================= M5-10 资源变化监测界面（灰白半透明主题） ================= -->
+<div id="resMonitorScreen" class="screen hidden light">
+  <div class="build-header">
+    <button class="panel-btn soft back-btn" id="btnResMonBack">← 返回基地</button>
+    <h2>📊 资源变化</h2>
+    <div class="build-res" id="resMonHead" style="margin-left:auto"></div>
+  </div>
+  <div class="build-body" id="resMonBody" style="grid-template-columns:1fr;align-content:start;"></div>
 </div>
 
 <div id="toast"></div>
