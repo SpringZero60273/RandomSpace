@@ -119,13 +119,17 @@
   .hud-fold{pointer-events:auto;width:26px;height:26px;padding:0;font-size:18px;line-height:1;flex:none;border-radius:6px;}
   .hud-left.collapsed .corner-box{display:none;}
 
-  /* M5-6 独立时间圆盘：背景色随昼夜相位，指针旋转指示时刻 */
+  /* M5-6 独立时间圆盘：背景色随昼夜相位，指针旋转指示时刻（M5-7 加小时刻度与昼夜图标） */
   #clockCard{position:absolute;top:12px;left:50%;transform:translateX(-50%);text-align:center;pointer-events:none;z-index:12;}
-  #clockDial{position:relative;width:72px;height:72px;border-radius:50%;border:2px solid rgba(255,255,255,.35);margin:0 auto;
+  #clockDial{position:relative;width:72px;height:72px;border-radius:50%;border:2px solid rgba(255,255,255,.4);margin:0 auto;
     box-shadow:var(--glass-inner),0 4px 16px rgba(0,0,0,.35);transition:background .8s ease;overflow:hidden;}
+  #clockTicks{position:absolute;inset:0;}
+  #clockTicks i{position:absolute;left:50%;top:50%;width:2px;height:4px;margin-left:-1px;background:rgba(255,255,255,.5);transform-origin:0 -36px;border-radius:1px;}
+  #clockTicks i.major{height:7px;width:2.5px;margin-left:-1.25px;background:rgba(255,255,255,.9);}
   #clockHandWrap{position:absolute;inset:0;transition:transform .3s linear;}
   #clockHand{position:absolute;left:50%;top:6px;width:2.5px;height:30px;margin-left:-1.25px;background:#fff;border-radius:2px;box-shadow:0 0 4px rgba(0,0,0,.5);}
   #clockHub{position:absolute;left:50%;top:50%;width:7px;height:7px;margin:-3.5px 0 0 -3.5px;border-radius:50%;background:#fff;box-shadow:0 0 5px rgba(255,255,255,.7);}
+  #clockIcon{position:absolute;left:50%;top:7px;transform:translateX(-50%);font-size:12px;line-height:1;filter:drop-shadow(0 1px 2px rgba(0,0,0,.6));z-index:2;}
   #clockText{font-size:12px;color:#fff;margin-top:6px;font-weight:700;text-shadow:0 1px 3px rgba(0,0,0,.6);white-space:nowrap;}
 
   /* 引导目标卡（可收起） */
@@ -138,6 +142,13 @@
 
   /* 舱内交互提示 */
   #podHint{position:absolute;bottom:80px;left:50%;transform:translateX(-50%);z-index:15;pointer-events:none;background:var(--glass-fill-hi);border:1px solid var(--glass-line);color:#fff;font-size:13px;padding:8px 16px;border-radius:10px;box-shadow:var(--glass-inner),var(--shadow);white-space:nowrap;}
+  /* M5-7 交互读条：现实倒计时进度条（饮水/进食/采集/睡眠等交互中显示） */
+  #progressWrap{position:absolute;left:50%;bottom:130px;transform:translateX(-50%);z-index:16;pointer-events:none;width:min(320px,78vw);background:var(--glass-fill-hi);border:1px solid var(--glass-line);border-radius:12px;padding:10px 14px;box-shadow:var(--glass-inner),var(--shadow);display:flex;flex-direction:column;gap:7px;}
+  #progressWrap.hidden{display:none;}
+  #progressLabel{font-size:12.5px;font-weight:700;color:#fff;text-align:center;letter-spacing:.02em;}
+  .progress-track{height:10px;background:rgba(255,255,255,.1);border-radius:6px;overflow:hidden;border:1px solid var(--glass-line);}
+  #progressFill{display:block;height:100%;width:0%;background:linear-gradient(90deg,#58c4ff,#7ce0ff);box-shadow:0 0 8px rgba(88,196,255,.6);transition:width .12s linear;border-radius:6px;}
+  #progressPct{font-size:11px;color:var(--ink-dim);text-align:center;font-weight:600;}
 
   /* 底部操作栏：左→右一行（不再堆叠换行）；按钮统一方角（像素风格） */
   .hud-bottom{position:absolute;left:8px;right:8px;bottom:12px;display:flex;gap:8px;align-items:center;justify-content:center;pointer-events:auto;overflow-x:auto;scrollbar-width:none;}
@@ -187,6 +198,26 @@
   .facility-instances{border-top:1px solid var(--glass-line);padding-top:10px;display:flex;flex-direction:column;gap:8px;}
   .inst-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;color:var(--ink);}
   .inst-row .panel-btn{font-size:11px;padding:6px 8px;}
+
+  /* ============ M5-7 无人机管理界面 ============ */
+  .drone-station-card{background:var(--glass-fill);border:1px solid var(--glass-line);border-radius:16px;padding:16px 18px;display:flex;flex-direction:column;gap:12px;box-shadow:var(--glass-inner);}
+  .drone-station-head{display:flex;align-items:center;gap:10px;font-size:15px;font-weight:700;color:#fff;}
+  .drone-station-head .panel-btn{font-size:11px;padding:6px 10px;margin-left:auto;}
+  .drone-row{display:grid;grid-template-columns:56px 1fr;gap:12px;align-items:center;background:rgba(255,255,255,.04);border:1px solid var(--glass-line);border-radius:12px;padding:10px 12px;}
+  .drone-emoji{width:52px;height:52px;border-radius:12px;display:flex;align-items:center;justify-content:center;font-size:28px;background:var(--panel-soft);border:1px solid var(--line);}
+  .drone-info{display:flex;flex-direction:column;gap:5px;min-width:0;}
+  .drone-info .di-name{font-size:13px;font-weight:700;color:#fff;display:flex;align-items:center;gap:8px;}
+  .drone-info .di-name .st{font-size:10px;padding:1px 7px;border-radius:8px;font-weight:700;}
+  .st.out{background:rgba(88,196,255,.18);color:#7ce0ff;}
+  .st.charge{background:rgba(255,206,107,.16);color:#ffce6b;}
+  .drone-info .di-bar{height:7px;background:rgba(255,255,255,.1);border-radius:5px;overflow:hidden;}
+  .drone-info .di-bar i{display:block;height:100%;border-radius:5px;transition:width .4s ease;}
+  .drone-info .di-sub{font-size:11px;color:var(--ink-dim);display:flex;gap:12px;flex-wrap:wrap;}
+  .drone-info .di-sub b{color:var(--good);font-weight:700;}
+  .drone-manual{display:flex;align-items:center;gap:8px;margin-top:4px;}
+  .drone-manual .panel-btn{font-size:11px;padding:7px 12px;}
+  .drone-manual .panel-btn.on{background:rgba(88,196,255,.22);border-color:var(--accent);color:#fff;}
+  .drone-empty{color:var(--ink-dim);font-size:13px;text-align:center;padding:40px 0;line-height:1.8;}
 
   /* ============ 星球地图界面 ============ */
   .map-header{position:relative;z-index:2;display:flex;align-items:center;gap:14px;padding:18px 22px;border-bottom:1px solid var(--glass-line);background:var(--glass-header);backdrop-filter:blur(var(--glass-blur));box-shadow:var(--glass-inner);}
@@ -247,6 +278,9 @@
     #clockCard{top:8px;}
     #clockDial{width:58px;height:58px;border-width:1.5px;}
     #clockHand{top:5px;height:24px;}
+    #clockIcon{top:5px;font-size:10px;}
+    #clockTicks i{transform-origin:0 -29px;}
+    #clockTicks i.major{height:6px;}
     #clockText{font-size:11px;}
     .map-info{display:none;}
     #podHint{bottom:70px;font-size:12px;}
@@ -307,7 +341,7 @@
     <h3>游戏简介</h3>
     <ul>
       <li>驾驶<span style="color:#fff">阿瑞斯号</span>飞船迫降荒芜星球，在极限环境中<b>生存</b>下去。</li>
-      <li>管理<b>氧气 · 水分 · 食物 · 疲劳 · 精神</b>五大生命指标。</li>
+      <li>管理<b>氧气 · 水分 · 食物 · 疲劳 · 舒适</b>等生命指标。</li>
       <li>建造<b>太阳能板 · 净水器 · 氧气合成站 · 作物舱 · 机器人单元</b>并升级。</li>
       <li>派出机器人<b>采收金属与有机物</b>，维持基地运转。</li>
       <li>收集<b>燃料与能量</b>，在星系各星球间<b>跃迁探险</b>，寻找返航之路。</li>
@@ -340,7 +374,7 @@
     </div>
     <div class="facility-card">
       <div class="facility-name">生存指标</div>
-      <div class="facility-desc">顶部 HUD 实时显示<b style="color:#fff">氧气/kg · 水分/kg · 食物能量/kJ · 疲劳/% · 精神/%</b>。点击卡片可查看说明与恢复手段。任一指标触底或过载将导致失败。</div>
+      <div class="facility-desc">顶部 HUD 实时显示<b style="color:#fff">氧(cm³) · 水分 · 食物能量 · 疲劳 · 舒适</b>等指标。点击卡片可查看说明与恢复手段。任一指标触底或过载将导致失败。</div>
     </div>
     <div class="facility-card">
       <div class="facility-name">建造</div>
@@ -445,6 +479,8 @@
   <!-- M5-6 独立时间圆盘：背景色指示昼夜，指针指示时刻，下方显示具体时间 -->
   <div id="clockCard">
     <div id="clockDial">
+      <div id="clockTicks"></div>
+      <div id="clockIcon">☀️</div>
       <div id="clockHandWrap"><div id="clockHand"></div></div>
       <div id="clockHub"></div>
     </div>
@@ -452,12 +488,17 @@
   </div>
   <!-- 舱内交互提示 -->
   <div id="podHint" style="display:none"></div>
+  <!-- M5-7 交互读条：现实倒计时进度条 -->
+  <div id="progressWrap" class="hidden">
+    <div id="progressLabel"></div>
+    <div class="progress-track"><div id="progressFill"></div></div>
+    <div id="progressPct"></div>
+  </div>
   <!-- 底部操作栏（左→右一行，超宽自动折叠到"更多"弹层） -->
   <div id="hudOverflowPanel" style="display:none;position:absolute;left:50%;transform:translateX(-50%);bottom:76px;z-index:16;flex-wrap:wrap;gap:8px;justify-content:center;max-width:94vw;padding:10px;background:var(--glass-fill-hi);border:1px solid var(--glass-line);border-radius:12px;box-shadow:var(--glass-inner),var(--shadow);pointer-events:auto;"></div>
   <div class="hud-bottom">
     <button class="fab" id="btnBuild" title="基地建造">🏗 建造</button>
     <button class="fab alt" id="btnMap" title="星系航图">🌌 星系</button>
-    <button class="fab soft" id="btnDrone" title="派出探索无人机扫描附近资源">🛰 探索</button>
     <button class="fab soft" id="btnStorage" title="查看无限仓库库存">📦 仓库</button>
     <button class="fab soft" id="btnLog" title="查看事件日志">📖 日志</button>
     <button class="fab soft" id="btnStarmap" title="建设星门，回归母星终局">✦ 星门</button>
@@ -487,6 +528,16 @@
     <div class="build-res" id="starmapRes" style="margin-left:auto"></div>
   </div>
   <div class="build-body" id="starmapBody" style="grid-template-columns:1fr;"></div>
+</div>
+
+<!-- ================= M5-7 无人机管理界面 ================= -->
+<div id="droneScreen" class="screen hidden">
+  <div class="build-header">
+    <button class="panel-btn soft back-btn" id="btnDroneBack">← 返回基地</button>
+    <h2>🖥 无人机管理</h2>
+    <div class="build-res" id="droneRes" style="margin-left:auto"></div>
+  </div>
+  <div class="build-body" id="droneBody" style="grid-template-columns:1fr;align-content:start;"></div>
 </div>
 
 <div id="toast"></div>
@@ -530,7 +581,7 @@
 <script>
   // 本地脚本统一 cache-bust：改动 src/* 后增大 V，强制浏览器重取，避免启发式缓存旧脚本（M2-2 验证踩坑后根治）
   (function(){
-    var V=2026082211;
+    var V=2026082213;
     var files=[
       'src/content/registry.js','src/content/balancing.js','src/content/planets.js',
       'src/content/facilities.js','src/content/life.js','src/content/collect.js','src/content/drone.js','src/content/events.js',

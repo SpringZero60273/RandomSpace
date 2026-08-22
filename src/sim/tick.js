@@ -100,7 +100,6 @@ SimTick.lifeStep = function (s, suppliers) {
   v.food        = clamp01c(v.food        + sup.food        + def.food.baseTick        * frac, 0, def.food.max);
   v.temperature = clamp01c(v.temperature + (sup.heat || 0) + def.temperature.baseTick * frac, 0, def.temperature.max);
   v.fatigue     = clamp01c(v.fatigue     + def.fatigue.baseTick * frac, 0, def.fatigue.max);
-  v.mental      = clamp01c(v.mental      + def.mental.baseTick  * frac, 0, def.mental.max);
   return v;
 };
 

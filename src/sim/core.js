@@ -43,7 +43,6 @@ Sim.LIFE_DEF = {
   food:        { label: "食物能量",  unit: "kJ", max: 22000, baseTick: -260,   mode: "min" },
   temperature: { label: "温度",      unit: "℃",  max: 100,   baseTick: 0,     mode: "min" },
   fatigue:     { label: "疲劳",      unit: "%",  max: 100,   baseTick: 0.45,  mode: "max" },
-  mental:      { label: "精神",      unit: "%",  max: 100,   baseTick: 0.18,  mode: "max" },
 };
 
 /* ---------------- 物料库存定义（对应 Design §4.1-B） ---------------- */
@@ -98,7 +97,7 @@ Sim.createState = function (opts) {
   const sd = globalThis.SimData;
   const bal = sd && sd._store && sd._store.balance ? sd._store.balance : null;
   const defStart = {
-    life:   { oxygen: 18, water: 12, food: 9000, temperature: 60, fatigue: 0, mental: 0 },
+    life:   { oxygen: 18, water: 12, food: 9000, temperature: 60, fatigue: 0 },
     stocks: { metal: 600, organics: 400, rawWater: 12, pureWater: 6,
               liquidO2: 15, food: 7000, fuel: 120, hydrogen: 0, rareOre: 0, propellant: 0 },
     grid:   { batteryCap: 300, batteryIgnite: 300, originRange: 400 },

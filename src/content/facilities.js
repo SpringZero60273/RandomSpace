@@ -21,7 +21,7 @@
     farm:   { key:'farm',   name:'作物舱', emoji:'🌱', icon:'🌾', desc:'水培种植作物，供给食物能量。',
       base: { cost:{ metal:240, organics:160 }, food:2800 }, rateLabel:'产能', rateUnit:'kJ/天',
       needEnergy:2.5, needWater:0.8, grid:{ w:2, h:1 } },
-    robot:  { key:'robot',  name:'无人采集机', emoji:'🤖', icon:'🛠', desc:'自动扫描附近富集矿点采金/采有机物；需接电网，单台独立产出叠加。',
+    robot:  { key:'robot',  name:'无人机站', emoji:'🚁', icon:'🛸', desc:'部署无人机的母港：每座无人机站含 1 台采集无人机（飞行器，外出收集金属/有机物）与 1 台探索无人机（履带车，提高星球探索度）。电量每小时充 10%，外出 10 小时。需接电网。',
       base: { cost:{ metal:300, organics:40 }, robots:1 }, rateLabel:'增加', rateUnit:'采集机',
       needEnergy:1.5, grid:{ w:1, h:1 } },
     tower:  { key:'tower',  name:'无线电力塔', emoji:'📡', icon:'📡', desc:'扩大无线电力覆盖范围，向更远的设施输电。',

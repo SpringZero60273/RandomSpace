@@ -26,9 +26,8 @@
       // 恒定上升；M5-6 提升基准为 1%/游戏小时，交互(建造/采集等)期间另按 6.25%/小时加速
       rise:24, sleepHours:8 },
     // ---------- 次级（机制保留，不占主面板）----------
-    mental:{ init:0, max:100, label:'精神', unit:'%', color:'#ff8fd0', tick:0.18, mode:'max' },
     temperature:{ init:60, max:100, label:'温度', unit:'°', min:0, color:'#ff922b', mode:'min' },
-    comfort:{ init:50, max:100, label:'舒适度', unit:'%', color:'#ffd43b', mode:'min' },
+    comfort:{ init:0, max:100, label:'舒适度', unit:'%', color:'#ffd43b', mode:'min' },
   };
 
   SimData.register("life", { vitals: VITALS });

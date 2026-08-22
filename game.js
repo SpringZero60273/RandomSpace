@@ -52,6 +52,8 @@ const WIND_CFG = _cfg("balance", (d) => d.wind);            // M5-5 风速刷新
 const OXYGEN = _cfg("balance", (d) => d.oxygen);            // M5-5 氧气(cm³，真实数值)
 const INTERACT = _cfg("balance", (d) => d.interact);        // M5-5 舱内/采集交互时长
 const DRONE_CTRL = _cfg("balance", (d) => d.droneCtrl);     // M5-5 无人机远程操控效率
+const DRONE_STATION = _cfg("balance", (d) => d.droneStation); // M5-7 无人机站/无人机参数
+const PROGRESS = _cfg("balance", (d) => d.progress);         // M5-7 交互读条(现实秒)
 const BUILD_CFG = _cfg("balance", (d) => d.build);          // M5-4 建造系统(交互施工/多台/升级)
 /* M5-4 设施多台：返回某类型的实例数组（兼容旧单实例对象），供 Core.lvl/eff/遍历使用 */
 function buildsOf(k){
@@ -67,6 +69,90 @@ function sumInstances(){
 }
 /* 单事件冷却表：提前以 var 提升声明，避免 boot 期自动存档访问 EVENT_CD 触发 TDZ */
 var EVENT_CD = {};
+
+/* ============================================================
+ * M5-7 无人机站系统：每座已建成的"无人机站"(robot 设施)内含
+ * 1 台采集无人机(飞行器) + 1 台探索无人机(履带车)。
+ * 电量：空闲充电 10%/游戏小时；外出任务 10 游戏小时、耗 10%/小时，耗尽返航。
+ * ============================================================ */
+// 确保 Core.stations 与已建成无人机站一一对应（建造/拆除/读档后调用）
+function syncStations(){
+  Core.stations = Core.stations||{};
+  const ids = new Set();
+  for(const b of buildsOf('robot')){
+    if(!b || !b.built) continue;
+    ids.add(b.id);
+    if(!Core.stations[b.id]){
+      Core.stations[b.id]={
+        level: b.level||1,
+        collect:{ battery:0, state:'idle', tripH:0, manualH:0, eventAcc:0 },
+        explore:{ battery:0, state:'idle', tripH:0 },
+      };
+    } else {
+      Core.stations[b.id].level = b.level||1;
+    }
+  }
+  for(const id in Core.stations){ if(!ids.has(id)) delete Core.stations[id]; }
+  Core.robots = ids.size;   // 采集无人机总数 = 无人机站数
+}
+// 探索无人机返航：结算本趟探索度
+function finishExploreTrip(st){
+  const gain = DRONE_STATION.exploreTripGain + (st.level-1)*DRONE_STATION.exploreLevelMult;
+  if(Core.planet && Core.planet.explored==null) Core.planet.explored=0;
+  if(Core.planet){ Core.planet.explored = clamp((Core.planet.explored||0)+gain, 0, 100); }
+  toast(`🗺 探索无人机返航，探索度 +${gain.toFixed(2)}%（当前 ${(Core.planet?Core.planet.explored:0).toFixed(1)}%）`);
+  logEvent('🗺','探索无人机返航', `探索度 +${gain.toFixed(2)}%`, `当前 ${(Core.planet?Core.planet.explored:0).toFixed(1)}%`);
+}
+// 采集无人机外出期间：每小时事件判定（金属/有机物/无发现）
+function collectDroneEvent(st){
+  const r=Math.random(), c=DRONE_STATION;
+  if(r >= c.collectChance) return;                 // 70% 概率无事发生
+  const rr=Math.random();
+  let type=null, gain=0;
+  const lvlMul = 1 + (st.level-1)*c.collectLevelMult;
+  if(rr < c.collectMetalW){ type='metal'; gain=c.collectMetalAmt*lvlMul; }
+  else if(rr < c.collectMetalW+c.collectOrgW){ type='organics'; gain=c.collectOrgAmt*lvlMul; }
+  // 20% 权重：什么也没遇到
+  if(!type) return;
+  const manual = (st.collect.manualH>0);
+  if(manual) gain *= c.manualMult;                 // 手动操控 ×4
+  storeAdd(type, gain);
+  // 后台执行：仅记日志，不打断游戏
+  logEvent(type==='metal'?'🪙':'🌿', `采集无人机收获${type==='metal'?'金属':'有机物'}`,
+    `+${gain.toFixed(1)} kg`, manual?'手动×4':'自动');
+}
+// 无人机站每帧结算：充电 / 外出耗电与返航 / 采集事件 / 手动时效
+function tickStations(dayRate){
+  if(!Core.stations) return;
+  const gHours = dayRate*24;                        // 本帧经过的游戏小时
+  if(gHours<=0) return;
+  for(const id in Core.stations){
+    const st=Core.stations[id];
+    // 探索无人机
+    const ex=st.explore;
+    if(ex.state==='out'){
+      ex.battery = clamp(ex.battery - DRONE_STATION.drainPerHour*gHours, 0, 100);
+      ex.tripH -= gHours;
+      if(ex.tripH<=0 || ex.battery<=0){ ex.state='idle'; ex.tripH=0; finishExploreTrip(st); }
+    } else {
+      ex.battery = clamp(ex.battery + DRONE_STATION.chargePerHour*gHours, 0, 100);
+      if(ex.battery>=100){ ex.state='out'; ex.tripH=DRONE_STATION.tripHours; }   // 充满即自动出勤
+    }
+    // 采集无人机
+    const col=st.collect;
+    if(col.manualH>0) col.manualH = Math.max(0, col.manualH - gHours);
+    if(col.state==='out'){
+      col.battery = clamp(col.battery - DRONE_STATION.drainPerHour*gHours, 0, 100);
+      col.tripH -= gHours;
+      col.eventAcc = (col.eventAcc||0) + gHours;
+      while(col.eventAcc>=1){ col.eventAcc-=1; collectDroneEvent(st); }
+      if(col.tripH<=0 || col.battery<=0){ col.state='idle'; col.tripH=0; }
+    } else {
+      col.battery = clamp(col.battery + DRONE_STATION.chargePerHour*gHours, 0, 100);
+      if(col.battery>=100){ col.state='out'; col.tripH=DRONE_STATION.tripHours; }
+    }
+  }
+}
 
 /* 手动墙体碰撞（M5-4 修复穿墙）：玩家命中墙体矩形则返回 true（阻止进入该点） */
 function resolveWallCollision(scene, px, py){
@@ -201,36 +287,75 @@ function advanceInteractionTime(mins){
   Core.vitals.fatigue= clamp(Core.vitals.fatigue + (INTERACT.fatiguePerHour + V.fatigue.rise)*(mins/60), 0, V.fatigue.max);
 }
 
-// 执行舱内交互：饮水/进食（M5-5 带时长）/无人机操控屏
+// 执行舱内交互：饮水/进食/无人机操控屏/休眠（M5-7 均带现实读条，读完后跳跃交互时间）
 function doPodAction(key){
   const scene=game && game.scene.getScene('Play');
   if(!scene || !scene.pods || !scene.pods[key]) return;
   const V=VITALS_DEF;
+  if(scene._interact || scene._sleeping){ toast('⚠ 当前有交互进行中，稍后再试'); return; }
   if(key==='drink'){
     if((Core.resources.water||0) < V.water.drinkCost){ toast('⚠ 仓库没水，先造【净水器】'); return; }
-    advanceInteractionTime(INTERACT.drinkMin);          // M5-5 交互 1 分钟
-    Core.resources.water -= V.water.drinkCost;
-    Core.vitals.water = clamp(Core.vitals.water + V.water.drinkRecovery, 0, V.water.max);
-    pixelBurst(scene, scene.player.x, scene.player.y, { n:8, colors:[0x74c0fc,0xa5d8ff], up:true, spread:60, depth:18 });
-    toast(`💧 饮水 ${INTERACT.drinkMin} 分钟，水分 +${V.water.drinkRecovery}`);
-    logEvent('💧', '饮水', `消耗仓库水 ${V.water.drinkCost} kg，水分 +${V.water.drinkRecovery}`, `耗时 ${INTERACT.drinkMin} 分钟`);
+    // 默认读条 5s，读完再执行饮水（跳跃 1 分钟交互时间）
+    scene._interact={ remain:PROGRESS.defaultSec, totalSec:PROGRESS.defaultSec,
+      label:`💧 正在饮水…`,
+      done:()=>{
+        advanceInteractionTime(INTERACT.drinkMin);          // M5-5 交互 1 分钟
+        Core.resources.water -= V.water.drinkCost;
+        Core.vitals.water = clamp(Core.vitals.water + V.water.drinkRecovery, 0, V.water.max);
+        pixelBurst(scene, scene.player.x, scene.player.y, { n:8, colors:[0x74c0fc,0xa5d8ff], up:true, spread:60, depth:18 });
+        toast(`💧 饮水 ${INTERACT.drinkMin} 分钟，水分 +${V.water.drinkRecovery}`);
+        logEvent('💧', '饮水', `消耗仓库水 ${V.water.drinkCost} kg，水分 +${V.water.drinkRecovery}`, `耗时 ${INTERACT.drinkMin} 分钟`);
+      }};
   } else if(key==='eat'){
     if((Core.resources.organics||0) < V.food.eatCost){ toast('⚠ 没有有机物，先采集或造【作物舱】'); return; }
-    advanceInteractionTime(INTERACT.eatMin);            // M5-5 交互 10 分钟
-    Core.resources.organics -= V.food.eatCost;
-    Core.vitals.food = clamp(Core.vitals.food + V.food.eatRecovery, 0, V.food.max);
-    pixelBurst(scene, scene.player.x, scene.player.y, { n:8, colors:[0xffce6b,0xffa94d], up:true, spread:60, depth:18 });
-    toast(`🍖 进食 ${INTERACT.eatMin} 分钟，饱食度 +${V.food.eatRecovery}`);
-    logEvent('🍖', '进食', `消耗有机物 ${V.food.eatCost} kg，饱食度 +${V.food.eatRecovery}`, `耗时 ${INTERACT.eatMin} 分钟`);
+    // 默认读条 5s，读完再执行进食（跳跃 10 分钟交互时间）
+    scene._interact={ remain:PROGRESS.defaultSec, totalSec:PROGRESS.defaultSec,
+      label:`🍖 正在进食…`,
+      done:()=>{
+        advanceInteractionTime(INTERACT.eatMin);            // M5-5 交互 10 分钟
+        Core.resources.organics -= V.food.eatCost;
+        Core.vitals.food = clamp(Core.vitals.food + V.food.eatRecovery, 0, V.food.max);
+        pixelBurst(scene, scene.player.x, scene.player.y, { n:8, colors:[0xffce6b,0xffa94d], up:true, spread:60, depth:18 });
+        toast(`🍖 进食 ${INTERACT.eatMin} 分钟，饱食度 +${V.food.eatRecovery}`);
+        logEvent('🍖', '进食', `消耗有机物 ${V.food.eatCost} kg，饱食度 +${V.food.eatRecovery}`, `耗时 ${INTERACT.eatMin} 分钟`);
+      }};
   } else if(key==='drone'){
-    // M5-5 无人机操控屏：远程操控采集，临时提升无人采集机效率
-    if(Core.robotCtrlT>0){ toast(`🖥 已处于远程操控状态，采集机效率 ${(DRONE_CTRL.ctrlEff*100).toFixed(0)}%`); return; }
-    advanceInteractionTime(DRONE_CTRL.workMin);
-    Core.robotCtrlT = DRONE_CTRL.ctrlSec;
-    pixelBurst(scene, scene.player.x, scene.player.y, { n:12, colors:[0x58c4ff,0x9b8cff], up:true, spread:80, depth:18 });
-    toast(`🖥 远程操控无人采集机 ${(DRONE_CTRL.ctrlSec/60).toFixed(0)} 分钟，采集效率升至 ${(DRONE_CTRL.ctrlEff*100).toFixed(0)}%（自动仅 x${DRONE_CTRL.autoEff}）`);
-    logEvent('🖥', '远程操控采集', `无人采集机效率提升至 ${(DRONE_CTRL.ctrlEff*100).toFixed(0)}%`, `持续 ${(DRONE_CTRL.ctrlSec/60).toFixed(0)} 分钟`);
+    // M5-7 无人机操控屏：打开无人机管理界面（查看/手动操控各无人机站）
+    enterDrone();
+  } else if(key==='sleep'){
+    // M5-7 休眠读条：现实 3s = 游戏 1 小时，默认睡 8 小时 → 现实 24s 读条
+    // 读条期间 _sleeping=true，update 中游戏时间以 1200× 加速流逝，疲劳按睡眠加成消除
+    const hours = 8;
+    const totalSec = Math.round(hours * PROGRESS.sleepSecPerHour);
+    scene._sleepStartFatigue = Core.vitals.fatigue||0;   // 记录入睡时疲劳，判断"睡够自动醒"
+    scene._sleeping = true;
+    scene._interact={ remain:totalSec, totalSec,
+      label:`🛏 睡眠中（现实 ${totalSec}s = 游戏 ${hours} 小时）`,
+      done:()=>{ wakeUp(); toast('😴 睡醒，恢复精力'); }};
+    logEvent('🛏', '入睡', `休眠舱睡眠 ${hours} 游戏小时`, '现实 3s = 游戏 1 小时');
   }
+  if(scene._interact) showProgress(scene._interact.remain, scene._interact.totalSec, scene._interact.label);
+}
+
+// M5-7 交互读条 UI：现实倒计时进度条（update 每帧调用刷新）
+function showProgress(remain, totalSec, label){
+  const wrap=$('progressWrap'); if(!wrap) return;
+  wrap.classList.remove('hidden');
+  if(label!=null && $('progressLabel')) $('progressLabel').textContent = label;
+  if($('progressFill')) $('progressFill').style.width = (totalSec>0 ? (1-Math.max(0,remain)/totalSec)*100 : 100)+'%';
+  if($('progressPct')) $('progressPct').textContent = Math.max(0, Math.ceil(remain))+'s';
+}
+function hideProgress(){
+  const wrap=$('progressWrap'); if(wrap) wrap.classList.add('hidden');
+}
+
+// M5-7 唤醒：结束休眠（移动 / Esc / 读条结束 / 疲劳清空均触发）
+function wakeUp(){
+  const scene=game && game.scene.getScene('Play');
+  if(!scene) return;
+  const wasSleeping = scene._sleeping;
+  scene._sleeping=false; scene._interact=null; hideProgress();
+  if(wasSleeping){ toast('☀️ 已醒来'); logEvent('🌅', '醒来', '结束休眠，回到现实时间流速', '睡眠可快速消除疲劳'); }
 }
 
 /* M5-4 建造交互：宇航员走近待施工设施，点击一次 = 进度+10%，耗时 1 游戏小时。
@@ -254,32 +379,39 @@ function interactBuild(id){
     toast(`⚠ 本次施工会让生命体征陷入危险，先休息/补水/进食再继续`);
     return;
   }
-  // 生效：消耗 1 游戏小时，体征按上述推进
-  Core.time += hour*60;
-  Core.day = Math.floor(Core.time/DAY_SEC)+1;
-  Core.vitals.oxygen = clamp(Core.vitals.oxygen + o2, 0, V.oxygen.max);
-  Core.vitals.water  = clamp(Core.vitals.water  + wat,0, V.water.max);
-  Core.vitals.food   = clamp(Core.vitals.food   + food,0,V.food.max);
-  Core.vitals.fatigue= clamp(Core.vitals.fatigue+ fat, 0,V.fatigue.max);
-  // 进度 +10%
-  inst.prog += BUILD_CFG.interactProgress;
-  inst.constructTime += hour*60;
-  if(inst.prog >= 1){
-    inst.built=true; inst.prog=1; inst.level=1;
-    delete scene._pendingBuilds[id];
-    if(inst.key==='robot'){ Core.robots=Math.min(Core.robots+1, ROBOT_MAX); }
-    toast(`✅ ${FACILITIES[inst.key].name} 施工完成！`);
-    logEvent('🏗', `设施建成：${FACILITIES[inst.key].name}`,
-      `在坐标(${inst.gx},${inst.gy})完成施工`, `已投入使用`);
-    try{
-      const c=SimGrid.toWorld(inst.gx, inst.gy);
-      pixelBurst(scene, c.x+(inst.w-1)*SimGrid.CELL/2, c.y+(inst.h-1)*SimGrid.CELL/2,
-        { n:14, colors:[0x6fe0a8,0x9befb6,0xffffff], up:true, spread:90, depth:30 });
-    }catch(e){}
-  } else {
-    toast(`🔨 ${FACILITIES[inst.key].name} 施工 ${(inst.prog*100).toFixed(0)}%（耗时 1 小时）`);
-  }
-  refreshPlayRender();
+  if(scene._interact || scene._sleeping){ toast('⚠ 当前有交互进行中，稍后再试'); return; }
+  // M5-7 建造也带默认 5s 现实读条，读完后跳跃 1 游戏小时
+  scene._interact={ remain:PROGRESS.defaultSec, totalSec:PROGRESS.defaultSec,
+    label:`🔨 施工 ${FACILITIES[inst.key].name}…`,
+    done:()=>{
+      // 生效：消耗 1 游戏小时，体征按上述推进
+      Core.time += hour*60;
+      Core.day = Math.floor(Core.time/DAY_SEC)+1;
+      Core.vitals.oxygen = clamp(Core.vitals.oxygen + o2, 0, V.oxygen.max);
+      Core.vitals.water  = clamp(Core.vitals.water  + wat,0, V.water.max);
+      Core.vitals.food   = clamp(Core.vitals.food   + food,0,V.food.max);
+      Core.vitals.fatigue= clamp(Core.vitals.fatigue+ fat, 0,V.fatigue.max);
+      // 进度 +10%
+      inst.prog += BUILD_CFG.interactProgress;
+      inst.constructTime += hour*60;
+      if(inst.prog >= 1){
+        inst.built=true; inst.prog=1; inst.level=1;
+        delete scene._pendingBuilds[id];
+        if(inst.key==='robot'){ Core.robots=Math.min(Core.robots+1, ROBOT_MAX); }
+        toast(`✅ ${FACILITIES[inst.key].name} 施工完成！`);
+        logEvent('🏗', `设施建成：${FACILITIES[inst.key].name}`,
+          `在坐标(${inst.gx},${inst.gy})完成施工`, `已投入使用`);
+        try{
+          const c=SimGrid.toWorld(inst.gx, inst.gy);
+          pixelBurst(scene, c.x+(inst.w-1)*SimGrid.CELL/2, c.y+(inst.h-1)*SimGrid.CELL/2,
+            { n:14, colors:[0x6fe0a8,0x9befb6,0xffffff], up:true, spread:90, depth:30 });
+        }catch(e){}
+      } else {
+        toast(`🔨 ${FACILITIES[inst.key].name} 施工 ${(inst.prog*100).toFixed(0)}%（耗时 1 小时）`);
+      }
+      refreshPlayRender();
+    }};
+  showProgress(scene._interact.remain, scene._interact.totalSec, scene._interact.label);
 }
 
 /* 手动采集数值（M1-2，Design §5.4-Lv.0） */
@@ -399,11 +531,10 @@ const Core = {
   buildings:{},                     // key -> { level, built, gx, gy, w, h }
   planetStash:{},                   // M2-3 各星球分片快照 { name -> { buildings, resources } }
   cargoManifest:null,               // M2-3 当前装载清单临时状态 { target, loads:{key->amount} }
-  robots:3,
+  robots:0,                         // M5-7 采集无人机总数（= 无人机站数），不再有环绕漫游
+  stations:{},                      // M5-7 无人机站表：id -> { level, collect, explore }
   starmap:{ stage:-1, finished:false },   // M4-2 星门状态机：-1 未启动，0/1/2 阶段，finish=已点火连接母星
-  /* 探索无人机状态（M1-3）：
-   * idle=待命  flying=巡航  backToBase=返航  cooldown=冷却
-   * tx/ty 为巡航目标点；记录已富集的资源点避免重复 */
+  /* 探索无人机状态（M1-3 旧系统，M5-7 已改为无人机站内探索无人机，保留字段兼容存档） */
   drone:{ state:'idle', tx:0, ty:0, cd:0, found:0, enriched:new Set() },
   wind:1.0,                     // M5-4 当前风速系数（随风速变化，供风力发电机）
   weather:null,                 // 当前天气 { key, remain }
@@ -798,6 +929,45 @@ function makeTextures(scene, palette){
     '.....ss.....',
   ];
   pixelTex(scene,P,organics,pl,'organics',3,4);
+
+  // —— M5-7 采集无人机（四旋翼飞行器，蓝）—— 13×8 → ×3
+  const droneFly=[
+    '..LL....LL...',
+    '..LL....LL...',
+    '...LLLLLL....',
+    '..LLLKKLLL...',
+    '..LLKKKKLLL..',
+    '..LLKKKKLLL..',
+    '..LLLKKLLL...',
+    '...LLLLLL....',
+  ];
+  pixelTex(scene,P,droneFly,pl,'droneFly',3,3);
+
+  // —— M5-7 探索无人机（履带挖掘车，绿）—— 13×6 → ×3
+  const droneTank=[
+    '...KKKKKKK...',
+    '..KLLLLLLLK..',
+    '..KLnKKnKLK..',
+    '..KLLLLLLLK..',
+    '.KKKKKKKKKKK.',
+    '.L.L.L.L.L.L.',
+  ];
+  pixelTex(scene,P,droneTank,pl,'droneTank',3,3);
+
+  // —— M5-7 无人机操控屏（黑色电视屏 + 电源指示灯）—— 14×10 → ×3
+  const droneScreen=[
+    '...LLLLLLLL...',
+    '..LddddddddL..',
+    '..LddddddddL..',
+    '..LddddddddL..',
+    '..LddddddddL..',
+    '..LddddddddL..',
+    '..LddddddddL..',
+    '..LddddddWRL..',
+    '...LLLLLLLL...',
+    '....LL..LL....',
+  ];
+  pixelTex(scene,P,droneScreen,pl,'droneScreen',3,3);
 }
 
 /* 解析 "#rrggbb" → Phaser 直接可用的颜色值 */
@@ -817,7 +987,9 @@ class PlayScene extends Phaser.Scene {
     const scene=this;
     // 星球迁移：若 _picked 存在则使用（避免重置建筑等全局状态），用后即清
     if(Core._picked){ Core.planet=Core._picked; Core._picked=null; }
-    else if(!Core.planet){ Core.planet=START_PLANET; }
+    else if(!Core.planet){ Core.planet = (Core.planets&&Core.planets[0]) || START_PLANET; }
+    // M5-7 探索度初始化：新星球（首次开局/跃迁新星）缺省 0（Core.planet 须为可扩展副本）
+    if(Core.planet && Core.planet.explored==null) Core.planet.explored=0;
     if(!Core.visitedPlanets.has(Core.planet.name)) Core.visitedPlanets.add(Core.planet.name);
     // M5-3 每次进入场景重掷地表噪声种子（同一星球重访地貌可再随机）
     Core._sceneSeed = (Core._sceneSeed+137)%100000 + (Math.random()*10000|0);
@@ -837,9 +1009,11 @@ class PlayScene extends Phaser.Scene {
     // 舱室建于玩家物理体就绪后（墙体碰撞需绑定玩家 body）
     this._buildCabin();
 
-    // ---- 探索无人机精灵（M1-3） ----
-    scene.droneSpr=scene.add.image(BASE_R, BASE_R, 'fectB').setScale(0.9).setDepth(19);
-    scene.droneSpr.setVisible(Core.drone.state!=='idle');   // 待命时隐藏（停靠舱内）
+    // M5-7 渲染各无人机站内的采集/探索无人机（开局/重开/跃迁/读档后）
+    syncStations();
+    this._buildStationDrones();
+
+    // M5-7 移除旧环绕探索无人机：无人机仅存在于各"无人机站"内（见 _buildStationDrones）
 
     // ---- 飞船精灵（表示跃迁入口，点击进入星系地图） ----
     scene.ship=scene.add.image(WORLD_W-140, WORLD_H-120, 'ship').setScale(1.6).setDepth(20);
@@ -866,6 +1040,8 @@ class PlayScene extends Phaser.Scene {
     scene._pwr=[]; scene._pwrT=0; scene._drfT=0;
     // M5-3 舱室交互：采集活动倍率计时 + 睡眠计时 + 当前可用交互点
     scene._gatherWorkT=0; scene._restT=0; scene._nearPodKey=null;
+    // M5-7 交互读条：现实倒计时进度（remain 现实秒）+ 休眠状态标记
+    scene._interact=null; scene._sleeping=false;
     // M5-4 建造交互：待施工设施表 + 最近待建位
     scene._pendingBuilds={}; scene._nearestPending=null;
     Core._pending=null;   // { key, gx, gy, w, h, prog, instance } 当前放置后未建成
@@ -928,9 +1104,13 @@ class PlayScene extends Phaser.Scene {
 
     // ===== 实时逻辑更新（每天细分） =====
     // M2-1 统一时间基准：1 天 = DAY_SEC(1440) 游戏秒 ≈ 24 现实分钟，与 content/balancing 一致
-    const dayRate = d / DAY_SEC;   // 本帧经过的游戏天数
+    // M5-7 休眠：现实 3s = 游戏 1 小时（时间流逝加快），其余 1:1
+    const sleeping = !!scene._sleeping;
+    const timeScale = sleeping ? (3600 / PROGRESS.sleepSecPerHour) : 1;
+    const effD = d * timeScale;             // 本帧有效游戏秒
+    const dayRate = effD / DAY_SEC;         // 本帧经过的游戏天数
     const prevDay = Core.day;
-    Core.time += d;
+    Core.time += effD;
     Core.day = Math.floor(Core.time/DAY_SEC)+1;
     tickPlanetBuffs(d);  // M3-2：推进临时 buff/debuff 计时
     if(Core.day !== prevDay){
@@ -1023,21 +1203,9 @@ class PlayScene extends Phaser.Scene {
     storeAdd('water',  watProd*dayRate * specW);
     storeAdd('oxygen', oxyProd*dayRate * specW);   // M5-5 单位 cm³
     storeAdd('food',   fooProd*dayRate * specO);
-    // M3-1 无人采集机：接入电网才运行；每访问过一个富集资源点给予 +15% 全局采收加成（上限×3）
-    const robotLive = facilityCovered('robot');
-    const enCount = (Core.drone && Core.drone.enriched)? Core.drone.enriched.size : 0;
-    const enBonus = clamp(1 + enCount*ROBOT_BONUS.perEnriched, 1, ROBOT_BONUS.maxMult);
-    const robotPow = robotLive ? powOK : 0;                          // 缺电/无覆盖 → 停机
-    // M3-2：富饶度 buff × 采集机 buff × 全局 debuff × 临时停机扣减
-    // M3-3：再 × 特色系数 spec.metal / spec.organics，差异化星球产出
-    const richMult = (Core.planet.richness||1) * (Core.richnessBuffMult||1);
-    const robotMult  = (Core.robotBuffMult||1) * (Core.robotGlobalDebuff!=null?Core.robotGlobalDebuff:1);
-    const robotRun   = Math.max(0, Core.robots - (Core.robotDowntimeUnits||0));
-    // M5-5 无人采集机效率：自动采集仅手动的 x0.25；远程操控期间(robotCtrlT>0)提升至手动倍率
-    if(Core.robotCtrlT>0) Core.robotCtrlT -= d;
-    const robotEff = (Core.robotCtrlT>0) ? DRONE_CTRL.ctrlEff : DRONE_CTRL.autoEff;
-    storeAdd('metal',    robotRun*ROBOT_GATHER.metal   * richMult * enBonus * robotMult * robotPow * dayRate * specR * robotEff);
-    storeAdd('organics', robotRun*ROBOT_GATHER.organics* richMult * enBonus * robotMult * robotPow * dayRate * specO * robotEff);
+    // M5-7 采集资源改由"无人机站"的采集无人机外出事件产出（见 tickStations），
+    // 已移除"环绕基地漫游的无人采集机"自动产出。
+    tickStations(dayRate);
 
     // M4-2 硅岩精炼器：接入电网才产出硅岩矿（星门点火燃料前驱）；无覆盖/缺电=停机
     const silLive = facilityCovered('silicon');
@@ -1066,19 +1234,20 @@ class PlayScene extends Phaser.Scene {
         Core.vitals.oxygen = clamp(Core.vitals.oxygen - V.oxygen.outConsume*dayRate, 0, V.oxygen.max);
       }
     }
-    // 水分 / 饱食度：一直消耗 × 活动倍率
-    Core.vitals.water = clamp(Core.vitals.water - V.water.consume*actMult*dayRate, 0, V.water.max);
-    Core.vitals.food  = clamp(Core.vitals.food  - V.food.consume *actMult*dayRate, 0, V.food.max);
-    // 疲劳：恒定上升（舒适度反哺、舱内稍慢）；床上睡眠清零
-    const comfortK = clamp(1.25 - Core.vitals.comfort/100*0.6, 0.65, 1.25);
-    Core.vitals.fatigue = clamp(Core.vitals.fatigue + V.fatigue.rise*dayRate*comfortK*(inCabin?0.6:1), 0, V.fatigue.max);
-    // 次级精神（不占主面板）
-    Core.vitals.mental += V.mental.tick * dayRate * (2 - comfortK);
-    // 睡眠进行中：delta 期间疲劳持续清零
-    if(scene._restT>0){
-      scene._restT -= d;
-      Core.vitals.fatigue=0;
-      if(scene._restT<=0){ scene._restT=0; toast('🛏 一觉醒来，精神焕发'); }
+    // 水分 / 饱食度：一直消耗 × 活动倍率（休眠时仅 30%）
+    const sleepMul = sleeping ? 0.3 : actMult;
+    Core.vitals.water = clamp(Core.vitals.water - V.water.consume*sleepMul*dayRate, 0, V.water.max);
+    Core.vitals.food  = clamp(Core.vitals.food  - V.food.consume *sleepMul*dayRate, 0, V.food.max);
+    // M5-7 疲劳：休眠时按睡眠加成消除（1.0x + 每点舒适×0.01）；否则恒定上升
+    if(sleeping){
+      const sleepBonus = 1 + (Core.vitals.comfort||0)*0.01;   // 舒适越高消除越快
+      const baseRate = 12.5;                                  // 基准 12.5%/游戏小时（舒适0时约8小时清空）
+      Core.vitals.fatigue = clamp(Core.vitals.fatigue - baseRate*sleepBonus*(effD/3600), 0, V.fatigue.max); // effD/3600=本帧游戏小时
+      // 睡够自动醒：仅当入睡时确有疲劳（>0）且已睡到 0；0 疲劳入睡则完整走完读条（跳时间）
+      if(Core.vitals.fatigue<=0 && (scene._sleepStartFatigue||0)>0){ wakeUp(); }
+    } else {
+      const comfortK = clamp(1.25 - Core.vitals.comfort/100*0.6, 0.65, 1.25);
+      Core.vitals.fatigue = clamp(Core.vitals.fatigue + V.fatigue.rise*dayRate*comfortK*(inCabin?0.6:1), 0, V.fatigue.max);
     }
 
     // ===== M2-2 温度演化：无供暖持续向环境低温漂移(失温)，供暖器提回舒适带 =====
@@ -1095,12 +1264,11 @@ class PlayScene extends Phaser.Scene {
     // M3-5：引导目标：舒适度 >= 55 标记
     if(Core.vitals.comfort >= 55) Core.everComfort = true;
 
-    // 在基地（靠近主舱）恢复疲劳/精神（起居舱舒适进一步加成）
+    // 在基地（靠近主舱）恢复疲劳（起居舱舒适进一步加成）
     const dist=Math.hypot(scene.player.x-BASE_R, scene.player.y-BASE_R);
     if(dist<160){
       const boost=1 + Core.vitals.comfort/100;             // 舒适越高，回舱休整恢复越快
       Core.vitals.fatigue=clamp(Core.vitals.fatigue-3.2*dayRate*boost,0,100);
-      Core.vitals.mental=clamp(Core.vitals.mental-1.2*dayRate*boost,0,100);
     }
 
     // 资源/球温取整
@@ -1110,29 +1278,35 @@ class PlayScene extends Phaser.Scene {
     if(Core.running){
       if(Core.vitals.oxygen<=0||Core.vitals.water<=0||Core.vitals.food<=0
         ||Core.vitals.temperature<=12               // M2-2 失温死亡
-        ||Core.vitals.fatigue>=100||Core.vitals.mental>=100){
+        ||Core.vitals.fatigue>=100){
         Core.running=false; Core.died=true;
         showEnd('dead');
       }
     }
 
-    // 机器人动画漫游
-    this._wanderRobots(d);
-
-    // 无人机飞行 / 冷却结算
-    this._updateDrone(d);
-
-    // ===== M4-4 动效：电力覆盖辉光（节流 150ms）+ 无人机推进尾迹 =====
-    scene._pwrT += d;
-    if(scene._pwrT >= 0.15){ scene._pwrT = 0; syncPowerFx(scene, d); }
-    if(scene.droneSpr && scene.droneSpr.visible && Core.drone.state!=='idle'){
-      scene._drfT += d;
-      if(scene._drfT >= 0.13){
-        scene._drfT = 0;
-        pixelBurst(scene, scene.droneSpr.x+rand(-5,5), scene.droneSpr.y+rand(-5,5),
-          { n:1, colors:[0x58c4ff,0x9bc6ff], up:false, spread:26, depth:15 });
+    // 交互读条进度（M5-7：现实读条完成后跳跃交互时间）
+    if(scene._interact){
+      scene._interact.remain -= d;
+      const it=scene._interact;
+      if(it.remain<=0){
+        scene._interact=null;
+        hideProgress();
+        try{ it.done(); }catch(e){}
+      } else {
+        showProgress(it.remain, it.totalSec, it.label);
       }
     }
+
+    // 休眠中：Esc / 移动 → 起床
+    if(scene._sleeping){
+      if(scene._escJustPressed || vx!==0 || vy!==0){ wakeUp(); }
+    }
+
+    // 无人机站推进（采集无人机返回时若有站台重绘，由 tickStations 内部完成）
+
+    // ===== M4-4 动效：电力覆盖辉光（节流 150ms）+ 无人机站内无人机动画 =====
+    scene._pwrT += d;
+    if(scene._pwrT >= 0.15){ scene._pwrT = 0; syncPowerFx(scene, d); }
 
     // M5-1 性能：HUD 体征卡节流到 ~10fps（100ms），降低每帧 DOM 压力
     _hudStatsT += d;
@@ -1394,6 +1568,23 @@ class PlayScene extends Phaser.Scene {
     // h3 交互设备（饮水机/食物合成机/休息舱）：实体金属方块 + 状态灯
     for(const key in STATION.pods){
       const p=STATION.pods[key], pos=podPos(key);
+      if(key==='drone'){
+        // M5-7 无人机操控屏：黑色电视屏幕纹理 + 支架，屏幕带微弱荧光
+        const fr=scene.add.graphics().setDepth(6);
+        fr.fillStyle(0x262b3a,0.98).fillRoundedRect(pos.x-30,pos.y-24,60,46,4);   // 黑色机身
+        fr.fillStyle(0x11151f,1).fillRoundedRect(pos.x-26,pos.y-20,52,38,2);      // 内黑屏
+        fr.lineStyle(2,0x4b5161,0.9).strokeRoundedRect(pos.x-30,pos.y-24,60,46,4);
+        fr.fillStyle(0x8b92a6,0.9).fillRect(pos.x-6,pos.y+22,12,5);               // 底座
+        fr.fillRect(pos.x-14,pos.y+27,28,3);
+        const tv=scene.add.image(pos.x,pos.y-1,'droneScreen').setScale(1.7).setDepth(7);  // 电视屏纹理
+        scene.tweens.add({targets:tv, alpha:0.82, yoyo:true, repeat:-1, duration:1600, ease:'Sine.inOut'});
+        scene.add.rectangle(pos.x,pos.y-1,44,26,0x58c4ff,0.06).setDepth(7);        // 屏幕微荧光
+        scene.add.text(pos.x,pos.y+36,p.emoji+' '+p.name,{fontSize:11,color:'#cfd8ff',fontFamily:'inherit'}).setOrigin(0.5).setDepth(7);
+        const ring=scene.add.circle(pos.x,pos.y-1,34,0x58c4ff,0.12).setDepth(5);
+        scene.tweens.add({targets:ring, scale:0.85, yoyo:true, repeat:-1, duration:1100, ease:'Sine.inOut'});
+        scene.pods[key]={ x:pos.x, y:pos.y, key:key, name:p.name, emoji:p.emoji, tip:p.tip };
+        continue;
+      }
       // 设备底座（实体方块，金属质感）
       const box=scene.add.graphics().setDepth(6);
       box.fillStyle(0x6b7287,0.95).fillRoundedRect(pos.x-22,pos.y-16,44,34,4);
@@ -1486,80 +1677,27 @@ class PlayScene extends Phaser.Scene {
     }
   }
 
-  /* 机器人漫游（简单正弦游走） */
-  _wanderRobots(dT){
-    const scene=this, R=Core.robots;
-    // 维持机器人对象数量
-    while(this.robots.length<R){
-      const r=scene.add.sprite(BASE_R+rand(-60,60), BASE_R+rand(-60,60), 'fectB');
-      r.setScale(1.3).setDepth(18);
-      r._tx=BASE_R+rand(-200,200); r._ty=BASE_R+rand(-200,200);
-      this.robots.push(r);
-    }
-    while(this.robots.length>R){ const r=this.robots.pop(); r.destroy(); }
-    for(const r of this.robots){
-      // 朝目标缓慢移动，到达后换目标
-      const dx=r._tx-r.x, dy=r._ty-r.y, dist=Math.hypot(dx,dy);
-      if(dist<10){ r._tx=BASE_R+rand(-260,260); r._ty=BASE_R+rand(-260,260); }
-      else{ const sp=70*dT; r.x+=dx/dist*sp; r.y+=dy/dist*sp; r.angle=Math.atan2(dy,dx)*180/Math.PI; }
-    }
-  }
-
-  /* 探索无人机（M1-3）：巡航 → 扫描富集资源点 → 返航 → 冷却 */
-  _updateDrone(dT){
-    const scene=this, dr=Core.drone, spr=scene.droneSpr;
-    if(!spr) return;
-    // 冷却倒计时（不占用无人机，仅 HUD 显示用）
-    if(dr.cd>0){
-      dr.cd-=dT;
-      if(dr.cd<=0) renderDroneBtn();
-    }
-    if(dr.state==='flying'){
-      // 朝巡航目标点直线飞行，沿途扫描资源点
-      const dx=dr.tx-spr.x, dy=dr.ty-spr.y, dist=Math.hypot(dx,dy);
-      const sp=DRONE.speed*dT;
-      if(dist<sp){
-        spr.x=dr.tx; spr.y=dr.ty;
-        // 到达后返航（回基地主舱）
-        dr.state='backToBase'; dr.tx=BASE_R; dr.ty=BASE_R;
-      }else{
-        spr.x+=dx/dist*sp; spr.y+=dy/dist*sp;
-        spr.angle=Math.atan2(dy,dx)*180/Math.PI;
-        // 扫描：覆盖范围内且未富集过的资源点 → 标记（amount 提升）
-        this._droneScan();
-      }
-    }else if(dr.state==='backToBase'){
-      const dx=BASE_R-spr.x, dy=BASE_R-spr.y, dist=Math.hypot(dx,dy);
-      const sp=DRONE.speed*1.5*dT;   // 返航略快
-      if(dist<sp){
-        spr.x=BASE_R; spr.y=BASE_R; spr.angle=0;
-        // 返航反馈
-        dr.state='idle'; dr.cd=DRONE.cooldownSec;
-        spr.setVisible(false);
-        toast(dr.found>0 ? `🛰 无人机返航，勘探到 ${dr.found} 处富集资源（采集量提升）` : '🛰 无人机返航，未发现额外资源');
-        dr.found=0; dr.enriched.clear();
-        renderDroneBtn();
-      }else{
-        spr.x+=dx/dist*sp; spr.y+=dy/dist*sp;
-      }
-    }
-  }
-
-  /* 无人机扫描：富集 scanRadius 内的未探索资源点（metal/organics amount 提升） */
-  _droneScan(){
-    const dr=Core.drone;
-    const res=this.resPoints||[];
-    for(const p of res){
-      if(dr.enriched.has(p)) continue;
-      const amt=p.getData('amount');
-      if(amt===undefined||amt===null) continue;
-      const d=Math.hypot(p.x-this.droneSpr.x, p.y-this.droneSpr.y);
-      if(d<=DRONE.scanRadius){
-        dr.enriched.add(p);
-        p.setData('amount', amt*DRONE.enrichMult);
-        dr.found++;
-        renderDroneBtn();
-      }
+  /* M5-7 无人机站内无人机：渲染每座站台的采集无人机(飞行器)与探索无人机(履带车)小精灵 */
+  _buildStationDrones(){
+    const scene=this;
+    if(scene._stationDrones){ scene._stationDrones.forEach(s=>s&&s.destroy()); }
+    scene._stationDrones=[];
+    for(const id in (Core.stations||{})){
+      const st=Core.stations[id];
+      // 站台中心坐标
+      const b=buildsOf('robot').find(x=>x&&x.id===id);
+      if(!b) continue;
+      const c=SimGrid.toWorld(b.gx, b.gy);
+      const cx=c.x, cy=c.y;
+      // 采集无人机（飞行器，蓝）—— 站台左上方
+      const col=scene.add.image(cx-26, cy-20, 'droneFly').setScale(1.1).setDepth(6).setTint(0x9bc6ff);
+      // 探索无人机（履带车，绿）—— 站台右下方
+      const ex=scene.add.image(cx+26, cy+14, 'droneTank').setScale(1.1).setDepth(6).setTint(0x9befb6);
+      scene._stationDrones.push(col, ex);
+      // 状态小点：外出(亮) / 充电(暗)
+      const cDot=scene.add.circle(cx-26, cy-30, 3, st.collect.state==='out'?0x58c4ff:0x3a4a7a, 0.9).setDepth(7);
+      const eDot=scene.add.circle(cx+26, cy+24, 3, st.explore.state==='out'?0x6fe0a8:0x3a4a7a, 0.9).setDepth(7);
+      scene._stationDrones.push(cDot, eDot);
     }
   }
 }
@@ -1675,6 +1813,7 @@ function clampVitals(){
 
 // 点击资源点采集（M1-2：须走近资源点；采集耗体能=疲劳上升，回基地可恢复）
 // M3-3：接入特色资源系数 spec.metal/organics 差异化产出
+// M5-7：采集带 10s 现实读条，读完再跳跃 30 分钟交互时间
 function gatherPoint(scene, spr){
   // 距离校验：只有宇航员靠近到 GATHER.range 内才可采收，体现"前期徒手求生的艰难"
   const px=scene.player.x, py=scene.player.y;
@@ -1682,29 +1821,35 @@ function gatherPoint(scene, spr){
     toast('⚠ 距离太远，走近资源点再采集');
     return;
   }
+  if(scene._interact || scene._sleeping){ toast('⚠ 当前有交互进行中，稍后再试'); return; }
   const type=spr.getData('type'), rawAmt=spr.getData('amount');
   // M3-3：特色系数加成（金属 × spec.metal，有机物 × spec.organics）
   const specK = type==='metal' ? 'metal' : 'organics';
   const amt = rawAmt * planetSpec(specK);
-  // M5-5 采集交互时长：本次收集推进 gatherMin 分钟(游戏时间)，体征按此演算(出舱耗氧)
-  advanceInteractionTime(INTERACT.gatherMin);
-  storeAdd(type==='metal'?'metal':'organics', amt);   // M1-6 无限仓库入库
-  // 体能消耗（疲劳值上升）
-  Core.vitals.fatigue=clamp(Core.vitals.fatigue+GATHER.fatigueCost, 0, VITALS_DEF.fatigue.max);
-  // M3-5：引导目标：手动采集标记
-  Core.everGathered = true;
-  toast(`采集到 ${type==='metal'?'金属':'有机物'} ${amt.toFixed(0)} kg · 耗时 ${INTERACT.gatherMin} 分钟`);
-  logEvent(type==='metal'?'🪙':'🌿', `采集${type==='metal'?'金属':'有机物'}`,
-    `收获 ${amt.toFixed(0)} kg`, `耗时 ${INTERACT.gatherMin} 分钟`);
-  // M5-3：采集后进入"劳作"状态几秒，水分/饱食按×2 消耗
-  if(scene && scene.add) scene._gatherWorkT = 6;
-  // M4-4：采集瞬间像素粒子升腾（金属银蓝 / 有机物草绿）
-  pixelBurst(scene, spr.x, spr.y, {
-    n:10,
-    colors: type==='metal' ? [0xd8e2ff,0x9bc6ff] : [0x9befb6,0x6fe0a8],
-    up:true, spread:82, depth:10 });
-  // 重新生成（采集量来自数据层）
-  spr.setData('amount',rand(GATHER.amountMin,GATHER.amountMax));
+  scene._interact={ remain:PROGRESS.gatherSec, totalSec:PROGRESS.gatherSec,
+    label:`⛏ 正在采集${type==='metal'?'金属':'有机物'}…`,
+    done:()=>{
+      // M5-5 采集交互时长：本次收集推进 gatherMin 分钟(游戏时间)，体征按此演算(出舱耗氧)
+      advanceInteractionTime(INTERACT.gatherMin);
+      storeAdd(type==='metal'?'metal':'organics', amt);   // M1-6 无限仓库入库
+      // 体能消耗（疲劳值上升）
+      Core.vitals.fatigue=clamp(Core.vitals.fatigue+GATHER.fatigueCost, 0, VITALS_DEF.fatigue.max);
+      // M3-5：引导目标：手动采集标记
+      Core.everGathered = true;
+      toast(`采集到 ${type==='metal'?'金属':'有机物'} ${amt.toFixed(0)} kg · 耗时 ${INTERACT.gatherMin} 分钟`);
+      logEvent(type==='metal'?'🪙':'🌿', `采集${type==='metal'?'金属':'有机物'}`,
+        `收获 ${amt.toFixed(0)} kg`, `耗时 ${INTERACT.gatherMin} 分钟`);
+      // M5-3：采集后进入"劳作"状态几秒，水分/饱食按×2 消耗
+      if(scene && scene.add) scene._gatherWorkT = 6;
+      // M4-4：采集瞬间像素粒子升腾（金属银蓝 / 有机物草绿）
+      pixelBurst(scene, spr.x, spr.y, {
+        n:10,
+        colors: type==='metal' ? [0xd8e2ff,0x9bc6ff] : [0x9befb6,0x6fe0a8],
+        up:true, spread:82, depth:10 });
+      // 重新生成（采集量来自数据层）
+      spr.setData('amount',rand(GATHER.amountMin,GATHER.amountMax));
+    }};
+  showProgress(scene._interact.remain, scene._interact.totalSec, scene._interact.label);
 }
 
 /* ---------- DOM 包装 ---------- */
@@ -1746,9 +1891,9 @@ function renderHudStats(){
     const dangerTh=(d.mode==='max')? d.max*0.75 : d.max*0.25;
     row.classList.toggle('crit', Core.running && ((d.mode==='max')? val>dangerTh : val<dangerTh));
   }
-  // 次级（温度/舒适/精神）
+  // 次级（温度/舒适）
   const v=Core.vitals;
-  $('astroSub').textContent=`温度 ${(v.temperature||0).toFixed(0)}° · 舒适 ${(v.comfort||0).toFixed(0)}% · 精神 ${(v.mental||0).toFixed(0)}%`;
+  $('astroSub').textContent=`温度 ${(v.temperature||0).toFixed(0)}° · 舒适 ${(v.comfort||0).toFixed(0)}%`;
   // M5-6 时间独立为圆盘 UI；宇航员面板下方仅保留行星/相位/风速
   const w=weatherObs();
   $('astroMeta').innerHTML=`🪐 ${Core.planet?Core.planet.name:'—'} · ${phaseIcon()}${phaseNameNow()}<br>🍃 风速 ${Core.wind!=null?Core.wind.toFixed(1):'0'} m/s${w?` · ${w.name}`:''}`;
@@ -1756,15 +1901,35 @@ function renderHudStats(){
 }
 
 // M5-6 独立时间圆盘：背景色指示昼夜相位，指针旋转指示时刻，下方显示具体时间
+// M5-7 加小时刻度(24格) + 昼夜图标(☀️/🌇/🌙)
 function renderClock(){
-  const dial=$('clockDial'), wrap=$('clockHandWrap'), txt=$('clockText');
+  const dial=$('clockDial'), wrap=$('clockHandWrap'), txt=$('clockText'), ic=$('clockIcon');
   if(!dial || !wrap || !txt) return;
+  // 首次：生成 24 个小时刻度（3/6/9/12 点为大刻度）
+  if(!dial._ticksDone){
+    dial._ticksDone=true;
+    const tk=$('clockTicks'); if(tk){
+      tk.innerHTML='';
+      for(let h=0;h<24;h++){
+        const i=document.createElement('i');
+        if(h%6===0) i.className='major';
+        i.style.transform='rotate('+(h*15)+'deg)';
+        tk.appendChild(i);
+      }
+    }
+  }
   const phase=phaseNameNow();
   const col = phase==='dawn'  ? '#8f7fd0'
             : phase==='day'   ? '#58b8ff'
             : phase==='dusk'  ? '#ff8f3d'
             : '#1e2a5e';                 // night 深蓝
   dial.style.background = col;
+  // 昼夜图标：白天☀️ / 黎明与黄昏🌇 / 夜晚🌙
+  if(ic){
+    ic.textContent = phase==='day'  ? '☀️'
+                   : phase==='night' ? '🌙'
+                   : '🌇';               // dawn / dusk
+  }
   const frac=(Core.time%DAY_SEC)/DAY_SEC;
   wrap.style.transform = 'rotate('+(frac*360)+'deg)';
   const hours=((Core.time%DAY_SEC)/DAY_SEC)*24;
@@ -1875,6 +2040,97 @@ function renderStorage(){
   }
 }
 
+/* ---------- M5-7 无人机管理界面：查看/手动操控各无人机站 ---------- */
+function enterDrone(){
+  syncStations();
+  hudHide(); $('droneScreen').classList.remove('hidden');
+  renderDronePanel();
+}
+function exitDrone(){
+  $('droneScreen').classList.add('hidden'); hudShow();
+}
+function renderDronePanel(){
+  const body=$('droneBody'); body.innerHTML='';
+  const res=$('droneRes');
+  const explored = (Core.planet&&Core.planet.explored)||0;
+  const req = DRONE_STATION.takeoffReq;
+  if(res) res.innerHTML = `📍 探索度 <b>${explored.toFixed(1)}%</b> / ${req}%`;
+  const ids = Object.keys(Core.stations||{});
+  if(!ids.length){
+    body.innerHTML = `<div class="drone-empty">尚未建造「无人机站」设施。<br>每座无人机站将配备 <b>1 台采集无人机</b>（飞行器）与 <b>1 台探索无人机</b>（履带车）。<br>探索度达 <b>${req}%</b> 后，飞船方可跃迁离开当前星球。</div>`;
+    return;
+  }
+  const gainPer = (lvl)=> DRONE_STATION.exploreTripGain + (lvl-1)*DRONE_STATION.exploreLevelMult;
+  const multPer = (lvl)=> 1 + (lvl-1)*DRONE_STATION.collectLevelMult;
+  ids.forEach((id, idx)=>{
+    const st=Core.stations[id];
+    const b=buildsOf('robot').find(x=>x&&x.id===id);
+    const lvl=st.level||1;
+    const card=document.createElement('div'); card.className='drone-station-card';
+    const head=document.createElement('div'); head.className='drone-station-head';
+    head.innerHTML = `<span style="font-size:20px">🛠</span> 无人机站 ${b?`#${idx+1}`:''}
+      <span class="facility-lv">Lv.${lvl}</span>
+      <span style="font-size:11px;color:var(--ink-dim);font-weight:400;margin-left:auto">采集 ×${multPer(lvl).toFixed(1)} · 探索 +${gainPer(lvl).toFixed(2)}%/趟</span>`;
+    card.appendChild(head);
+    card.appendChild(renderCollectRow(st, id));
+    card.appendChild(renderExploreRow(st, id));
+    body.appendChild(card);
+  });
+}
+// 采集无人机（飞行器）信息行
+function renderCollectRow(st, id){
+  const c=st.collect, out=c.state==='out';
+  const barCol = out?'#58c4ff':'#ffce6b';
+  const stTxt = out?'<span class="st out">外出中</span>':'<span class="st charge">充电中</span>';
+  const hours = out?(DRONE_STATION.tripHours-c.tripH).toFixed(1):'0';
+  const row=document.createElement('div'); row.className='drone-row';
+  row.innerHTML = `
+    <div class="drone-emoji">🚁</div>
+    <div class="drone-info">
+      <div class="di-name">采集无人机 <span style="font-size:10px;color:var(--ink-dim)">飞行器</span> ${stTxt}</div>
+      <div class="di-bar"><i style="width:${c.battery.toFixed(0)}%;background:${barCol}"></i></div>
+      <div class="di-sub"><span>电量 <b>${c.battery.toFixed(0)}%</b></span>
+        <span>外出 <b>${hours}/${DRONE_STATION.tripHours}h</b></span>
+        <span>事件产出 <b>×${c.manualH>0?DRONE_STATION.manualMult:1}</b></span></div>
+      <div class="drone-manual">
+        <button class="panel-btn ${c.manualH>0?'on':''}" data-manual="${id}">${c.manualH>0?`⚡ 手动操控中 ${c.manualH.toFixed(1)}h (点击取消)`:'🎮 手动操控 ×4'}</button>
+      </div>
+    </div>`;
+  row.querySelector('[data-manual]').addEventListener('click',()=>manualCollect(id));
+  return row;
+}
+// 探索无人机（履带车）信息行
+function renderExploreRow(st, id){
+  const e=st.explore, out=e.state==='out';
+  const barCol = out?'#6fe0a8':'#ffce6b';
+  const stTxt = out?'<span class="st out">外出探索</span>':'<span class="st charge">充电中</span>';
+  const hours = out?(DRONE_STATION.tripHours-e.tripH).toFixed(1):'0';
+  const gain = (DRONE_STATION.exploreTripGain+(st.level-1)*DRONE_STATION.exploreLevelMult).toFixed(2);
+  const row=document.createElement('div'); row.className='drone-row';
+  row.innerHTML = `
+    <div class="drone-emoji">🚜</div>
+    <div class="drone-info">
+      <div class="di-name">探索无人机 <span style="font-size:10px;color:var(--ink-dim)">履带车</span> ${stTxt}</div>
+      <div class="di-bar"><i style="width:${e.battery.toFixed(0)}%;background:${barCol}"></i></div>
+      <div class="di-sub"><span>电量 <b>${e.battery.toFixed(0)}%</b></span>
+        <span>外出 <b>${hours}/${DRONE_STATION.tripHours}h</b></span>
+        <span>本趟可加 <b>+${gain}%</b></span></div>
+    </div>`;
+  return row;
+}
+// 手动操控采集无人机：临时把资源事件产出 ×4（持续 manualHours 游戏小时）
+function manualCollect(id){
+  const st = Core.stations && Core.stations[id];
+  if(!st) return;
+  const c=st.collect;
+  if(c.manualH>0){ c.manualH=0; toast('🖥 已取消手动操控'); renderDronePanel(); return; }
+  if(c.state!=='out'){ toast('⚠ 采集无人机未在外出中，无法手动操控'); return; }
+  c.manualH = DRONE_STATION.manualHours;
+  toast(`🎮 手动操控采集无人机 ${DRONE_STATION.manualHours} 游戏小时，资源事件产出 ×${DRONE_STATION.manualMult}`);
+  logEvent('🎮','手动操控采集', `采集无人机资源事件产出 ×${DRONE_STATION.manualMult}`, `持续 ${DRONE_STATION.manualHours} 小时`);
+  renderDronePanel();
+}
+
 function renderBuildList(focus){
   const body=$('buildBody'); body.innerHTML='';
   // 落点模式提示条（M1-4）
@@ -1970,16 +2226,14 @@ function facilityStatsLine(k,lvl){
   if(e.food!==undefined) lines.push(`🌾 产能 ${e.food} kJ/天`);
   if(e.silicon!==undefined) lines.push(`💠 产硅岩 ${e.silicon} kg/天（星门点火燃料前驱）`);
   if(e.robots!==undefined){
-    const rich=(Core.planet&&Core.planet.richness)||1;
-    const enCount=((Core.drone&&Core.drone.enriched)?Core.drone.enriched.size:0);
-    const bonus=clamp(1+enCount*ROBOT_BONUS.perEnriched,1,ROBOT_BONUS.maxMult);
+    // M5-7 无人采集机 = 无人机站：每台含 1 采集无人机(飞行器) + 1 探索无人机(履带车)
     const liveTag = facilityCovered('robot')?'⚡':'🔌断电';
-    // M3-3：特色加成系数 spec.metal/organics 展示
-    const sR=planetSpec('metal'), sO=planetSpec('organics');
-    const specTag = (sR!==1||sO!==1) ? ` · 特色🟤×${sR.toFixed(1)} 🌿×${sO.toFixed(1)}` : '';
-    const metalDay=(ROBOT_GATHER.metal*Core.robots*rich*bonus*sR).toFixed(0);
-    const orgDay=(ROBOT_GATHER.organics*Core.robots*rich*bonus*sO).toFixed(0);
-    lines.push(`🤖 无人采集机 ${Core.robots} 台｜${liveTag}｜🟤${metalDay}/🌿${orgDay} kg/天（富集点${enCount}，加成×${bonus.toFixed(1)}${specTag}）`);
+    const expGain = DRONE_STATION.exploreTripGain;   // 基础每趟探索度
+    const colAmt  = DRONE_STATION.collectMetalAmt;   // 基础每事件金属量
+    lines.push(`🚁 无人机站 ${Core.robots} 座｜${liveTag}`);
+    lines.push(`　· 每站：1 台采集无人机 + 1 台探索无人机（电量 10 小时充满，出勤 10 小时）`);
+    lines.push(`　· 探索无人机每趟 +${expGain}% 探索度（慢探索后飞船方可跃迁离开）`);
+    lines.push(`　· 采集无人机每小时事件判定：🟤${colAmt}kg / 🌿${DRONE_STATION.collectOrgAmt}kg（手动操控 ×${DRONE_STATION.manualMult}）`);
   }
   if(f.powerTower) lines.push(`📡 覆盖半径 +${(f.base.power.radius*LV_MULT_EFF*lvl).toFixed(0)} px`);
   if(f.needEnergy) lines.push(`⚠ 耗能 ${(f.needEnergy*LV_MULT_EFF*lvl).toFixed(1)} kWh/天`);
@@ -2128,6 +2382,9 @@ function refreshPlayRender(){
     }
   }
   renderBuildResTop();
+  // M5-7 同步无人机站表并重绘站内无人机（建造/升级/拆除/读档后）
+  syncStations();
+  if(scene._buildStationDrones) scene._buildStationDrones();
 }
 
 /* ---------- 星系地图 ---------- */
@@ -2261,6 +2518,15 @@ function drawMapInfo(){ // 在画布左上角绘制选中星球概况
   ctx.fillStyle= unlocked ? (p.name===Core.planet.name?'#7ce0ff':'#a9b6e6') : '#ff7a9c';
   ctx.font='11px sans-serif';
   ctx.fillText(p.name===Core.planet.name?'● 当前所在':(unlocked?'✻ 可跃迁前往':'🔒 未解锁'), x+12, y+42);
+  // M5-7 当前星球探索度：慢探索完成后飞船方可跃迁离开
+  if(p.name===Core.planet.name){
+    const ex=clamp((p.explored||0)/DRONE_STATION.takeoffReq,0,1);
+    ctx.fillStyle='rgba(255,255,255,0.14)'; ctx.fillRect(x+52, y+34, w-66, 6);
+    ctx.fillStyle='#6fe0a8'; ctx.fillRect(x+52, y+34, (w-66)*ex, 6);
+    ctx.fillStyle='#a9e6c9'; ctx.textAlign='right'; ctx.font='10px sans-serif';
+    ctx.fillText(`探索度 ${(p.explored||0).toFixed(1)}/${DRONE_STATION.takeoffReq}%`, x+w-12, y+46);
+    ctx.textAlign='left';
+  }
   const rows=[['光照',p.solar],['重力',p.gravity/2],['富饶',p.richness],['大气',p.atmosphere]];
   const colr=['#58c4ff','#9b8cff','#6fe0a8','#ffce6b'];
   rows.forEach((r,i)=>{
@@ -2457,14 +2723,15 @@ function restartGame(){
   $('endScreen').classList.remove('show');
   // 重置状态
   Core.running=false; Core.died=false; Core.won=false;
-  Core.time=0; Core.day=1; Core._picked=null; Core.planet=START_PLANET;
-  // M3-4：按选中的难度预设重建四维
+  Core.time=0; Core.day=1; Core._picked=null;
+  // M3-4：按选中的难度预设重建四维（重建后 Core.planets[0] 为可扩展的起始星副本）
   rebuildGalaxyFromDiff();
+  Core.planet = (Core.planets&&Core.planets[0]) || START_PLANET;
   Core.resources={ metal:600, organics:400, energy:20, fuel:120, water:6, oxygen:OXYGEN.initialCM3, food:7000, silicon:0, siliconFuel:0 };
   Core.vitals=Object.assign({}, START_LIFE);   // M4-1 起始生命缓冲来自数据层
   Core.wind=2.0; Core.windT=WIND_CFG.changeSec;      // M5-5 风速(m/s)复位
   Core.robotCtrlT=0;                                  // M5-5 无人采集机远程操控增益复位
-  Core.buildings={}; Core.robots=3; Core.visitedPlanets.clear();
+  Core.buildings={}; Core.robots=0; Core.stations={}; Core.visitedPlanets.clear();
   Core.planetStash={}; Core.cargoManifest=null;  // M2-3 分片/装载复位
   Core.starmap={ stage:-1, finished:false };      // M4-2 星门状态机：-1 未启动，0/1/2 阶段，finish=已点火
   Core.eventLog=[]; Core._pendingEvent=null; // M3-2 事件日志
@@ -2481,6 +2748,7 @@ function restartGame(){
   Core.drone={ state:'idle', tx:0, ty:0, cd:0, found:0, enriched:new Set() };
   Core.weather={ key:'clear', remain:0 };  // M2-1 天气状态复位
   Core._placing=null;
+  if(Core.planet){ Core.planet.explored = 0; }  // M5-7 探索度复位
   if(window.SimGrid) SimGrid.clear();
   if(window.SimPower) SimPower.clear();
   Core.visitedPlanets.add(START_PLANET.name);
@@ -2514,6 +2782,7 @@ function serializeSave(){
     vitals: Core.vitals,
     buildings: Core.buildings || {},
     robots: Core.robots,
+    stations: Core.stations || {},
     planetStash: Core.planetStash || {},
     starmap: Core.starmap || { stage:-1, finished:false },
     visited: Core.visitedPlanets ? [...Core.visitedPlanets] : [],
@@ -2607,6 +2876,7 @@ function restoreSession(d){
   Core.wind = (d.wind!=null)? d.wind : 2.0;
   Core.windT = (d.windT!=null)? d.windT : WIND_CFG.changeSec;
   Core.robotCtrlT = d.robotCtrlT||0;
+  Core.stations = d.stations || {};   // M5-7 无人机站状态（电量/任务），syncStations 会补齐与建筑对应
   for(const k in EVENT_CD) delete EVENT_CD[k];
   if(d.eventCd) Object.assign(EVENT_CD, d.eventCd);
   Core.cargoManifest=null;
@@ -2700,7 +2970,8 @@ function rebuildGalaxyFromDiff(){
   // 洗牌 + 选择 N = min(planetCount, pool.length)
   for(let i=pool.length-1;i>0;i--){ const j=Math.floor(Math.random()*(i+1)); [pool[i],pool[j]]=[pool[j],pool[i]]; }
   const N = Math.min(Core.galaxyDim.planetCount, pool.length);
-  const planets = [START_PLANET].concat(pool.slice(0, N-1 < 0 ? 0 : N-1));
+  // 起始星：复制一份使其可扩展（SimData 数据层已 deepFreeze，不能直接加 explored 等运行态字段）
+  const planets = [Object.assign({}, START_PLANET)].concat(pool.slice(0, N-1 < 0 ? 0 : N-1));
   // 若池内不够，则复制若干并改名
   let extra = Math.max(0, Core.galaxyDim.planetCount - planets.length);
   let k = 0;
@@ -2905,10 +3176,11 @@ function exitGoal(){ $('goalScreen').classList.add('hidden'); hudShow(); }
 
   $('btnBuild').addEventListener('click',()=>enterBuild());
   $('btnMap').addEventListener('click',()=>enterMap());
-  $('btnDrone').addEventListener('click',launchDrone);
   $('btnStorage').addEventListener('click',enterStorage);
   $('btnLog').addEventListener('click',openEventLog);
   $('btnLogBack').addEventListener('click',()=>$('logOverlay').classList.add('hidden'));
+  // M5-7 无人机管理界面：返回按钮（进入由舱内"无人机操控屏"触发）
+  $('btnDroneBack').addEventListener('click',exitDrone);
   // M3-5：引导目标面板
   $('btnGoalAll').addEventListener('click',enterGoal);
   $('btnGoalBack').addEventListener('click',exitGoal);
@@ -2931,9 +3203,6 @@ function exitGoal(){ $('goalScreen').classList.add('hidden'); hudShow(); }
   // M5-3 底部操作栏自适应折叠：超出宽度时最右侧按钮收进"更多"弹层
   initHudAdaptive();
 
-  // 初始化无人机按钮文案
-  renderDroneBtn();
-
   // 预建 mapInfo
   setTimeout(()=>{ /* */ },50);
 })();
@@ -2949,16 +3218,6 @@ function addFuel(){
 }
 function updateMapFuel(){ const e=$('mapFuel'); if(e) e.textContent=Math.floor(Core.resources.fuel); }
 
-/* ---------- 探索无人机（M1-3） ---------- */
-// 更新无人机按钮文案（剩余无人机 / 冷却倒计时）
-function renderDroneBtn(){
-  const b=$('btnDrone'); if(!b) return;
-  const dr=Core.drone;
-  if(dr.cd>0){ b.textContent=`🛰 冷却 ${Math.ceil(dr.cd)}s`; b.classList.add('soft'); }
-  else if(dr.state!=='idle'){ b.textContent='🛰 探索中…'; b.classList.add('soft'); }
-  else{ b.textContent=`🛰 探索无人机 ×${DRONE.count}`; b.classList.add('soft'); }
-}
-
 /* M5-3 底部操作栏自适应折叠：
  * 当底栏按钮总宽超出屏幕时，把最右侧按钮收进"更多"弹层（保底保留 建造/星系 核心项）。
  * 面板按钮为轻量副本，点击转发给原始按钮触发同一逻辑。 */
@@ -2966,7 +3225,7 @@ function initHudAdaptive(){
   const bar=document.querySelector('.hud-bottom'); if(!bar) return;
   const panel=$('hudOverflowPanel'), more=$('btnMore');
   const handers={
-    btnBuild:()=>enterBuild(), btnMap:()=>enterMap(), btnDrone:()=>launchDrone(),
+    btnBuild:()=>enterBuild(), btnMap:()=>enterMap(),
     btnStorage:()=>enterStorage(), btnLog:()=>openEventLog(), btnStarmap:()=>enterStarmap(),
     btnTravelQuick:()=>addFuel(), btnSave:()=>exportSaveFile(), btnExit:()=>exitGame(),
   };
@@ -3003,32 +3262,18 @@ function initHudAdaptive(){
   layout();
   window.addEventListener('resize',layout);
 }
-// 派出探索无人机：飞向随机远处，沿途扫描富集资源点
-function launchDrone(){
-  if(Core.drone.cd>0){ toast(`🛰 无人机仍在冷却（${Math.ceil(Core.drone.cd)}s）`); return; }
-  if(Core.drone.state!=='idle'){ toast('🛰 无人机正在探索中'); return; }
-  const scene=game && game.scene.getScene('Play');
-  if(!scene || !scene.droneSpr){ toast('🛰 游戏场景未就绪'); return; }
-  // 从基地起飞 → 随机巡航目标
-  Core.drone.state='flying';
-  Core.drone.tx=BASE_R+ rand(-WORLD_W/2+300, WORLD_W/2-300);
-  Core.drone.ty=BASE_R+ rand(-WORLD_H/2+300, WORLD_H/2-300);
-  Core.drone.found=0;
-  // M3-5：引导目标：派出过无人机标记
-  Core.everDrone = true;
-  scene.droneSpr.setVisible(true);
-  scene.droneSpr.setPosition(BASE_R, BASE_R);
-  // M4-4：起飞瞬间像素爆裂
-  pixelBurst(scene, BASE_R, BASE_R, { n:14, colors:[0x58c4ff,0x9bc6ff], up:true, spread:110, depth:18 });
-  toast('🛰 探索无人机已起飞，正在扫描资源……');
-  renderDroneBtn();
-}
+// M5-7 旧"派出环绕探索无人机"已移除：无人机仅存在于各无人机站内（见 _buildStationDrones / tickStations）
 
 function doTravel(){
   const p=Core.planets[selPi]; if(!p) return;
   if(p.name===Core.planet.name){ toast('你已在该星球'); return; }
   // M5-3 气态巨行星：无法登录，只能环绕采集氢气燃料
   if(!planetLandable(p)){ cycleGas(p); return; }
+  // M5-7 探索度起飞条件：离开当前星球前，探索无人机须把该星球探索度推到要求值
+  if((Core.planet&&Core.planet.explored||0) < DRONE_STATION.takeoffReq){
+    toast(`🗺 探索度不足（${(Core.planet&&Core.planet.explored||0).toFixed(1)}%/${DRONE_STATION.takeoffReq}%），探索无人机慢速探索完成后才可跃迁离开`);
+    return;
+  }
   // M3-5：星球门槛拦截（未解锁不给跃迁）
   if(!planetUnlocked(p)){
     const hint = planetUnlockHint(p);
@@ -3237,7 +3482,7 @@ function planetSpecBadges(p){
 // ============================================================
 // M3-5：星球门槛解锁判定
 // ============================================================
-// habitable 门槛（宜居）：生存天数 ≥ 要求 × 2，且当前 5 项生命体征 >= 30% 且疲劳/精神 <= 70%
+// habitable 门槛（宜居）：生存天数 ≥ 要求 × 2，且当前 4 项生命体征 >= 30% 且疲劳 <= 70%
 // tech 门槛（科技）：信号塔强度（Core.signalTower）>= 要求等级
 function planetUnlocked(p){
   if(!p || !p.unlock) return true;
@@ -3248,12 +3493,11 @@ function planetUnlocked(p){
     if(Core.day < needDays) return false;
     const V = Core.vitals;
     if(!V) return false;
-    // 5 项体征健康：氧/水/食 >= 30%上限，疲劳/精神 <= 70%
+    // 4 项体征健康：氧/水/食 >= 30%上限，疲劳 <= 70%（M5-7 已去除精神）
     const vitOK = V.oxygen>=VITALS_DEF.oxygen.max*0.30
               && V.water >=VITALS_DEF.water.max *0.30
               && V.food  >=VITALS_DEF.food.max  *0.30
-              && V.fatigue<=VITALS_DEF.fatigue.max*0.70
-              && V.mental <=VITALS_DEF.mental.max *0.70;
+              && V.fatigue<=VITALS_DEF.fatigue.max*0.70;
     return vitOK;
   }
   if(u.type==='tech'){

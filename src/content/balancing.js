@@ -19,7 +19,8 @@
   // ---- 起始档位（逃生舱开局，Design §9.2 偏紧）----
   // M5-3：生命改宇航员面板 % 制（氧/水/饱食/疲劳），以下与 life.js 的 init 对齐
   const START = {
-    life:   { oxygen: 80, water: 75, food: 75, fatigue: 0, mental: 0, temperature: 60, comfort: 50 },
+    // M5-7 去除精神；舒适度初始 0（睡眠加成 1.0x，每点舒适 +0.01）
+    life:   { oxygen: 80, water: 75, food: 75, fatigue: 0, temperature: 60, comfort: 0 },
     stocks: { metal: 600, organics: 400, rawWater: 12, pureWater: 6,
               liquidO2: 15, food: 7000, fuel: 120, hydrogen: 0, rareOre: 0, propellant: 0 },
     grid:   { batteryCap: 300, batteryIgnite: 300, originRange: 400 },
@@ -86,9 +87,9 @@
     ],
   };
 
-  // M5-6 风速：单位 m/s。每 changeSec(现实秒) 刷新一次，档位随风速天气(weather.windMs)。
+  // M5-7 风速：单位 m/s。按"游戏钟表 10 分钟"刷新（1 游戏分钟=1 现实秒 → 约 10 现实秒）。
   const WIND = {
-    changeSec: 600,     // 风力刷新间隔(现实秒)：每 10 分钟一变（用户要求由 5 分钟改长）
+    changeSec: 10,      // 风力刷新间隔(现实秒)：游戏钟表 10 分钟 ≈ 10 现实秒
     jitter: 1.5,        // 每档内随机扰动幅度(m/s)：风速在 weather.windMs ± jitter 内浮动
   };
 
@@ -133,21 +134,52 @@
     podUseRange: 90,         // 距交互点多大判定"可交互"
     podSpeedMult: 0.5,       // 舱内行走减速（营造"室内"感）
     wallTh: 12,              // 墙体厚度（视觉与碰撞）
-    // M5-5 舱内交互点（相对舱中心偏移）：饮水机 / 食物合成机 / 无人机操控屏（取代休息舱）
+    // M5-7 舱内交互点（相对舱中心偏移）：饮水机 / 食物合成机 / 无人机操控屏 / 休眠舱
     pods: {
       drink: { emoji:'💧', name:'饮水机',     x:-120, y:25,
-        tip:'喝水（耗仓库水，交互1分钟）' },
+        tip:'喝水（耗仓库水）' },
       eat:   { emoji:'🍖', name:'食物合成机', x:120,  y:25,
-        tip:'进食（耗有机物，交互10分钟）' },
-      drone: { emoji:'🖥', name:'无人机操控屏', x:0,  y:-95,
-        tip:'远程操控无人采集机（效率提升）' },
+        tip:'进食（耗有机物）' },
+      drone: { emoji:'🖥', name:'无人机操控屏', x:0,   y:-95,
+        tip:'打开无人机界面（管理无人机站）' },
+      sleep: { emoji:'🛏', name:'休眠舱',     x:128,  y:-95,
+        tip:'睡眠恢复疲劳（时间流逝加快）' },
     },
-    // M5-5 舱内家居装饰（相对舱中心偏移）：白条灯 / 换气扇 / 初始绿植
+    // M5-7 舱内家居装饰（相对舱中心偏移）：白条灯 / 换气扇 / 初始绿植
     decor: {
       stripLights: [ {x:-70,y:-112,w:120}, {x:70,y:-112,w:120} ],  // 顶壁白色条状灯
       fan:       { x:0,  y:-60 },                                  // 天花换气扇(中心)
       plants:    [ {x:-150,y:-80}, {x:150,y:-80}, {x:-150,y:90}, {x:150,y:90} ], // 四角绿植
     },
+  };
+
+  // M5-7 无人机站/无人机参数：每座无人机站含 1 台采集无人机(飞行器) + 1 台探索无人机(履带车)
+  const DRONE_STATION = {
+    chargePerHour: 10,      // 每小时充电 10%（10 小时充满）
+    tripHours: 10,          // 每次外出 10 游戏小时
+    drainPerHour: 10,       // 外出每小时耗电 10%（耗尽即返航）
+    // 探索无人机：提高星球探索度
+    exploreTripGain: 0.5,   // 初始每趟探索度 +0.5%
+    exploreLevelMult: 0.3,  // 站台每级额外 +0.3% 探索度（升级提高探索范围/一次性探索度）
+    takeoffReq: 2,          // 离开当前星球所需探索度(%)
+    // 采集无人机：外出期间每小时事件判定
+    collectChance: 0.7,     // 每小时发生事件概率(70%)
+    collectMetalW: 0.45,    // 遇金属概率权重
+    collectOrgW:   0.35,    // 遇有机物概率权重
+    collectNoneW:  0.20,    // 无发现概率权重
+    collectMetalAmt: 8,     // 遇金属基础量(kg)
+    collectOrgAmt:   6,     // 遇有机物基础量(kg)
+    collectLevelMult: 0.5,  // 站台每级事件量加成(+50%)
+    // 手动操控：无人机界面操作，提高资源事件产出
+    manualMult: 4,          // 手动操控产出倍率 ×4
+    manualHours: 4,         // 手动操控持续(游戏小时)
+  };
+
+  // M5-7 交互读条（现实秒）：默认 5s，采集 10s，休眠特殊(3s=1 游戏小时)
+  const PROGRESS = {
+    defaultSec: 5,      // 默认交互读条(现实秒)
+    gatherSec: 10,      // 采集读条(现实秒)
+    sleepSecPerHour: 3, // 休眠：现实 3s = 游戏 1 小时
   };
 
   // M5-5 氧气：单位 立方厘米(cm³)。数值参考真人呼吸：成人静息约 550 L O2/天 ≈ 550,000 cm³/天
@@ -191,6 +223,8 @@
     oxygen: OXYGEN,
     interact: INTERACT,
     droneCtrl: DRONE_CTRL,
+    droneStation: DRONE_STATION,
+    progress: PROGRESS,
     build: BUILD,
     starmap: STARMAP,
     station: STATION,
