@@ -65,7 +65,7 @@
       mandatory: null,
       choices: [
         { label: "燃料换食物", hint: "他们的口粮压缩比真高",
-          effect: { stock:{ fuel: -120, food: 200 } } },
+          effect: { stock:{ fuel: -120, organics: 200 } } },
         { label: "金属换净水", hint: "干净的饮用水，比金子还贵",
           effect: { stock:{ metal: -260, water: 200 } } },
         { label: "礼貌告别", hint: "下次再说",
@@ -153,7 +153,7 @@
         { label: "拿去种", hint: "说不定会让作物长得更好",
           effect: { stock:{ organics: 80 }, roll:[{p:0.4,effect:{facilities:{cropPermanentBuff:0.15}}},{p:0.6,effect:{}}] } },
         { label: "咬一口尝尝", hint: "有人说这能当饭吃，也有人……",
-          effect: { stock:{ food: 40 }, roll:[{p:0.8,effect:{}},{p:0.2,effect:{life:{hp:-15}}}] } },
+          effect: { stock:{ organics: 40 }, roll:[{p:0.8,effect:{}},{p:0.2,effect:{life:{hp:-15}}}] } },
         { label: "存档归档", hint: "给信号塔贡献一点进度",
           effect: { signal:{ progress: 5 } } },
       ],
@@ -183,7 +183,7 @@
       mandatory: null,
       choices: [
         { label: "加补给/保养", hint: "喂饱他们，接下来一周效率还会暴涨",
-          effect: { stock:{ organics: -120, food: -40 }, facilities:{ robotBuff: 1.2, days: 7 } } },
+          effect: { stock:{ organics: -160 }, facilities:{ robotBuff: 1.2, days: 7 } } },
         { label: "热更新程序", hint: "两台临时停机 48 小时重装",
           effect: { stock:{ metal: -60 }, facilities:{ robotDowntime: 2, hours: 48 } } },
         { label: "干脆不管", hint: "最省事，但永久损失一台",

@@ -21,8 +21,9 @@
   const START = {
     // M5-7 去除精神；舒适度初始 0（睡眠加成 1.0x，每点舒适 +0.01）
     life:   { oxygen: 80, water: 75, food: 75, fatigue: 0, temperature: 60, comfort: 0 },
-    stocks: { metal: 600, organics: 400, rawWater: 12, pureWater: 6,
-              liquidO2: 15, food: 7000, fuel: 120, hydrogen: 0, rareOre: 0, propellant: 0 },
+    // M5-10 去除"食物"资源；有机物/纯水 起始 20kg；氧气起始 7200000ml(liquidO2 为 sim 层示意)
+    stocks: { metal: 600, organics: 20, rawWater: 12, pureWater: 20,
+              liquidO2: 7200, fuel: 120, hydrogen: 0, rareOre: 0, propellant: 0 },
     grid:   { batteryCap: 300, batteryIgnite: 300, originRange: 400 },
   };
 
@@ -57,7 +58,6 @@
       { key:'fuel',     unitW:1.0, label:'燃料',  emoji:'⛽' },
       { key:'water',    unitW:1.0, label:'水',    emoji:'💧' },
       { key:'oxygen',   unitW:1.0, label:'氧气',  emoji:'🫧' },
-      { key:'food',     unitW:0.01,label:'食物',  emoji:'🍖' },
     ],
   };
 
@@ -186,14 +186,22 @@
     sleepWakeThreshold: 10,        // 休眠中水/饱食任一低于该% → 强制醒来
   };
 
-  // M5-5 氧气：单位 立方厘米(cm³)。数值参考真人呼吸：成人静息约 550 L O2/天 ≈ 550,000 cm³/天
+  // M5-10 氧气：单位 毫升(ml)。宇航员自带氧气瓶容量 120000ml。
+  // 基础耗氧 250ml/分钟；运动/交互 ×2(500)，休眠 ×0.5(125)。
+  // 基地初始氧库 7200000ml；绿植每盆产氧 15ml/分钟（远低于消耗）。
   const OXYGEN = {
-    consumeCM3perDay: 550000,   // 一名宇航员舱内静息每游戏天耗氧(cm³)
-    outKgPerDay: 22,           // 出舱每游戏天耗尽宇航员氧气槽的速率(%槽)，沿用 life.oxygen.outConsume
-    prodCM3unitDay:  640000,   // 每台"1 效能单位"氧气合成站每游戏天产氧(cm³)
-    plantCM3unitDay: 9000,     // 每盆绿植每游戏天产氧(cm³，仅缓，远低于消耗)
-    plants: 4,                 // 舱内初始绿植盆数
-    initialCM3:      1700000,  // 起始基地氧库(cm³，约 3 天舱内消耗)
+    capML: 120000,          // 宇航员氧气瓶容量(ml)
+    baseMLmin: 250,         // 基础耗氧(ml/分钟)
+    plantMLmin: 15,         // 每盆绿植产氧(ml/分钟)
+    plants: 4,              // 舱内初始绿植盆数
+    prodMLunitDay: 800000,  // 每台"1 效能单位"氧气合成站每游戏天产氧(ml)
+    initialML: 7200000,     // 起始基地氧库(ml)
+  };
+
+  // M5-10 水分/饱食 代谢基准：克容量 + 每小时基础消耗（面板条 % = 克容量占比）
+  const METABOLISM = {
+    water:{ capGram:1500, baseGperH:100 },  // 水分条总量 1500g，基础消耗 100g/h(≈6.67%/游戏小时)
+    food: { capGram:1500, baseGperH:80  },  // 饱食条总量 1500g，基础消耗 80g/h(≈5.33%/游戏小时)
   };
 
   // M5-5 舱内/采集交互时长（单位分钟；1 游戏分钟 = 1 现实秒，推进 Core.time 并以生命体征演算推演）
@@ -225,6 +233,7 @@
     weather: WEATHER,
     wind: WIND,
     oxygen: OXYGEN,
+    metabolism: METABOLISM,
     interact: INTERACT,
     droneCtrl: DRONE_CTRL,
     droneStation: DRONE_STATION,

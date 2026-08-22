@@ -12,16 +12,16 @@
 (function () {
   const VITALS = {
     // ---------- 宇航员属性面板（主四项）----------
-    // 单位均用 %（0–100）；消耗量记作「/游戏天」，随活动倍率放大
+    // 单位均用 %（0–100）；水/饱食的 % 即 克容量占比（见 balance.metabolism），消耗随活动倍率×2/×0.5
     oxygen:{ init:80, max:100, label:'氧气',  unit:'%', color:'#58c4ff', mode:'min',
-      // 舱室内不消耗并缓慢回升；出舱后以其速率消耗
-      outConsume:22, inRecover:50 },
+      // 氧气 = 蓝色瓶百分比：舱内从基地氧库呼吸恒回满；出舱用自带氧气瓶(容量 120000ml)，耗尽窒息
+      capML:120000, baseMLmin:250, outConsume:12.5, inRecover:50 },
     water:{ init:75, max:100, label:'水分',  unit:'%', color:'#74c0fc', mode:'min',
-      // 一直消耗（停止为基准），行走×1.5，采集×2；饮水机回补并消耗仓库水
-      consume:10, walkMult:1.5, workMult:2.0, drinkRecovery:40, drinkCost:3 },
+      // 基础 100g/h(≈6.67%/h)；交互 ×2(200g/h)；休眠 ×0.5(50g/h)。饮水机按缺量补满并耗仓库水
+      capGram:1500, consume:160, walkMult:1, workMult:2, drinkRecovery:null, drinkCost:null },
     food:{ init:75, max:100, label:'饱食度',unit:'%', color:'#ffce6b', mode:'min',
-      // 消耗机制同水分；舱内食物合成机回补并消耗有机物
-      consume:9, walkMult:1.5, workMult:2.0, eatRecovery:45, eatCost:4 },
+      // 基础 80g/h(≈5.33%/h)；运动/交互 ×2(160g/h)；休眠 ×0.5(40g/h)。食物合成机按缺量补满并耗仓库有机物
+      capGram:1500, consume:128, walkMult:2, workMult:2, eatRecovery:null, eatCost:null },
     fatigue:{ init:0, max:100, label:'疲劳', unit:'%', color:'#9b8cff', mode:'max',
       // 恒定上升；M5-6 提升基准为 1%/游戏小时，交互(建造/采集等)期间另按 6.25%/小时加速
       rise:24, sleepHours:8 },

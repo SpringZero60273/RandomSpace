@@ -50,6 +50,7 @@ const START_LIFE = _cfg("balance", (d) => d.start.life);   // M4-1 起始生命�
 const STATION = _cfg("balance", (d) => d.station);          // M5-3 舱室几何与交互点
 const WIND_CFG = _cfg("balance", (d) => d.wind);            // M5-5 风速刷新(m/s)
 const OXYGEN = _cfg("balance", (d) => d.oxygen);            // M5-5 氧气(cm³，真实数值)
+const METAB = _cfg("balance", (d) => d.metabolism);         // M5-10 水/饱食克代谢基准
 const INTERACT = _cfg("balance", (d) => d.interact);        // M5-5 舱内/采集交互时长
 const DRONE_CTRL = _cfg("balance", (d) => d.droneCtrl);     // M5-5 无人机远程操控效率
 const DRONE_STATION = _cfg("balance", (d) => d.droneStation); // M5-7 无人机站/无人机参数
@@ -272,19 +273,45 @@ function updatePodHint(scene){
   }
 }
 
+// M5-10 活动倍率 → 氧/水/饱食 消耗倍数：
+//   氧：运动或交互 ×2，休眠 ×0.5；水：交互 ×2，休眠 ×0.5；饱食：运动或交互 ×2，休眠 ×0.5
+function metabMult(sleeping, moving, interacting){
+  return {
+    o2:    sleeping?0.5 : ((moving||interacting)?2:1),
+    water: sleeping?0.5 : (interacting?2:1),
+    food:  sleeping?0.5 : ((moving||interacting)?2:1),
+  };
+}
+// 某体征每游戏小时的百分比消耗（由每小时克/毫升基准 ÷ 容量换算）
+function metabPctPerHour(key, mult){
+  if(key==='oxygen') return (OXYGEN.baseMLmin*60 / OXYGEN.capML) * 100 * mult;   // ml/min→ml/h → 瓶%
+  const m = METAB[key];
+  return (m.baseGperH / m.capGram) * 100 * mult;                                  // g/h → 容量%
+}
+
 // M5-5 推进交互时长：Core.time 前进 mins 分钟(1 分钟=60 游戏秒)，并按该时段生命体征演算推演
+// M5-10 使用新代谢模型：交互倍率，氧按瓶/库，水食按克→%
 function advanceInteractionTime(mins){
-  const V=VITALS_DEF, dayFrac=mins/24;      // mins 分钟 = mins/24 游戏天(1 分钟=1 游戏小时)
-  Core.time += mins*60;                     // 游戏时间前进 mins*60 秒
+  const V=VITALS_DEF, hours=mins/60;            // 交互时长(游戏小时)
+  Core.time += mins*60;                         // 游戏时间前进 mins*60 秒
   Core.day = Math.floor(Core.time/DAY_SEC)+1;
   const scene=game && game.scene.getScene('Play');
   const inCab=scene && scene.player ? isInCabin(scene.player.x, scene.player.y) : false;
-  // 体征在交互周期内推演：氧(舱内回满/出舱消耗)、水、食
-  Core.vitals.oxygen = clamp(inCab ? V.oxygen.max : Core.vitals.oxygen - V.oxygen.outConsume*dayFrac, 0, V.oxygen.max);
-  Core.vitals.water  = clamp(Core.vitals.water  - V.water.consume*dayFrac, 0, V.water.max);
-  Core.vitals.food   = clamp(Core.vitals.food   - V.food.consume *dayFrac, 0, V.food.max);
+  const m = metabMult(false, false, true);      // 交互中(采集)：水 ×2，氧/饱食 ×(运动或交互)=×2
+  // 氧：舱内从基地氧库呼吸/瓶回满；出舱只用自带瓶（不耗基地氧库）
+  const o2pct = metabPctPerHour('oxygen', m.o2) * hours;
+  if(inCab){
+    const o2ml = o2pct/100 * OXYGEN.capML, st = Core.resources.oxygen||0;
+    if(st >= o2ml){ Core.resources.oxygen = st - o2ml; Core.vitals.oxygen = V.oxygen.max; }
+    else { Core.resources.oxygen = 0; Core.vitals.oxygen = clamp(Core.vitals.oxygen - o2pct, 0, V.oxygen.max); }
+  } else {
+    Core.vitals.oxygen = clamp(Core.vitals.oxygen - o2pct, 0, V.oxygen.max);
+  }
+  // 水分 / 饱食：按交互倍率消耗
+  Core.vitals.water = clamp(Core.vitals.water  - metabPctPerHour('water', m.water) * hours, 0, V.water.max);
+  Core.vitals.food  = clamp(Core.vitals.food   - metabPctPerHour('food',  m.food )  * hours, 0, V.food.max);
   // M5-6 交互疲劳：交互期间按 6.25%/游戏小时 快速累积（+被动基准）
-  Core.vitals.fatigue= clamp(Core.vitals.fatigue + (INTERACT.fatiguePerHour + V.fatigue.rise)*(mins/60), 0, V.fatigue.max);
+  Core.vitals.fatigue= clamp(Core.vitals.fatigue + (INTERACT.fatiguePerHour + V.fatigue.rise)*hours, 0, V.fatigue.max);
 }
 
 // 执行舱内交互：饮水/进食/无人机操控屏/休眠（M5-7 均带现实读条，M5-8 饮水/进食读条后不跳跃时间）
@@ -294,39 +321,50 @@ function doPodAction(key){
   const V=VITALS_DEF;
   if(scene._interact || scene._sleeping){ toast('⚠ 当前有交互进行中，稍后再试'); return; }
   if(key==='drink'){
-    if((Core.resources.water||0) < V.water.drinkCost){ toast('⚠ 仓库没水，先造【净水器】'); return; }
+    // M5-10 喝水：按缺量补满，消耗仓库水（克）。缺量 = (100% - 当前水分%) × 1500g，向上取整
+    const needGram = Math.ceil((100 - (Core.vitals.water||0))/100 * METAB.water.capGram);
+    if(needGram <= 0){ toast('💧 水分已满，无需喝水'); return; }
+    const needKg = needGram/1000;
+    if((Core.resources.water||0) < needKg){ toast(`⚠ 现有水不足 ${needGram}g，先造【净水器】`); return; }
     // M5-8 读书条 5s，读完直接补水（不跳跃游戏时间）
     scene._interact={ remain:PROGRESS.defaultSec, totalSec:PROGRESS.defaultSec,
       label:`💧 正在饮水…`,
       done:()=>{
-        Core.resources.water -= V.water.drinkCost;
-        Core.vitals.water = clamp(Core.vitals.water + V.water.drinkRecovery, 0, V.water.max);
+        Core.resources.water -= needKg;
+        Core.vitals.water = VITALS_DEF.water.max;
         pixelBurst(scene, scene.player.x, scene.player.y, { n:8, colors:[0x74c0fc,0xa5d8ff], up:true, spread:60, depth:18 });
-        toast(`💧 饮水，水分 +${V.water.drinkRecovery}（耗时 5 秒）`);
-        logEvent('💧', '饮水', `消耗仓库水 ${V.water.drinkCost} kg，水分 +${V.water.drinkRecovery}`, `耗时 5 秒`);
+        toast(`💧 饮水，水分回满（补水 ${needGram}g · 耗时 5 秒）`);
+        logEvent('💧', '饮水', `消耗仓库水 ${needGram}g，水分回满`, `耗时 5 秒`);
       }};
   } else if(key==='eat'){
-    if((Core.resources.organics||0) < V.food.eatCost){ toast('⚠ 没有有机物，先采集或造【作物舱】'); return; }
+    // M5-10 进食：食物合成机直接消耗有机物按缺量补满。缺量 = (100% - 当前饱食度%) × 1500g，向上取整
+    const needGram = Math.ceil((100 - (Core.vitals.food||0))/100 * METAB.food.capGram);
+    if(needGram <= 0){ toast('🍖 饱食已满，无需进食'); return; }
+    const needKg = needGram/1000;
+    if((Core.resources.organics||0) < needKg){ toast(`⚠ 有机物不足 ${needGram}g，先采集或造【作物舱】`); return; }
     // M5-8 读书条 5s，读完直接补饱食（不跳跃游戏时间）
     scene._interact={ remain:PROGRESS.defaultSec, totalSec:PROGRESS.defaultSec,
       label:`🍖 正在进食…`,
       done:()=>{
-        Core.resources.organics -= V.food.eatCost;
-        Core.vitals.food = clamp(Core.vitals.food + V.food.eatRecovery, 0, V.food.max);
+        Core.resources.organics -= needKg;
+        Core.vitals.food = VITALS_DEF.food.max;
         pixelBurst(scene, scene.player.x, scene.player.y, { n:8, colors:[0xffce6b,0xffa94d], up:true, spread:60, depth:18 });
-        toast(`🍖 进食，饱食度 +${V.food.eatRecovery}（耗时 5 秒）`);
-        logEvent('🍖', '进食', `消耗有机物 ${V.food.eatCost} kg，饱食度 +${V.food.eatRecovery}`, `耗时 5 秒`);
+        toast(`🍖 进食，饱食回满（补充 ${needGram}g 有机物）`);
+        logEvent('🍖', '进食', `消耗有机物 ${needGram}g，饱食回满`, `耗时 5 秒`);
       }};
   } else if(key==='drone'){
     // M5-7 无人机操控屏：打开无人机管理界面（查看/手动操控各无人机站）
     enterDrone();
   } else if(key==='sleep'){
-    // M5-8 休眠：持续睡眠模式（不走固定读条），时间加速(现实1秒=游戏30分钟)，
-    // 疲劳按每小时 12.5%×舒适系数 恢复；水/饱食任一 <10% 或疲劳归零则自动醒来
-    scene._sleepStartFatigue = Core.vitals.fatigue||0;   // 记录入睡时疲劳，判断"睡够自动醒"
+    // M5-10 休眠：全程时间加速(现实1秒=游戏30分钟)，按固定时长睡够自动醒。
+    // 睡眠时长 = 当前疲劳 / ((1 + 舒适/100) * 12.5)，向上取整（游戏小时）。
+    // 期间水/饱食半速消耗，任一 <10% 强制醒来（防止"一觉睡死"）。
+    const fa = Core.vitals.fatigue||0, cmf = Core.vitals.comfort||0;
+    scene._sleepTargetHr = Math.ceil(fa / ((1 + cmf/100) * PROGRESS.sleepFatiguePerHour));
+    scene._sleepElapsedHr = 0;
     scene._sleeping = true;
-    toast('🛏 进入休眠，时间快速流逝…');
-    logEvent('🛏', '入睡', '休眠舱睡眠', '现实1秒=游戏30分钟');
+    toast(`🛏 进入休眠（预计 ${scene._sleepTargetHr} 游戏小时），时间快速流逝…`);
+    logEvent('🛏', '入睡', `预计睡眠 ${scene._sleepTargetHr} 游戏小时`, '现实1秒=游戏30分钟');
   }
   if(scene._interact) showProgress(scene._interact.remain, scene._interact.totalSec, scene._interact.label);
 }
@@ -343,13 +381,20 @@ function hideProgress(){
   const wrap=$('progressWrap'); if(wrap) wrap.classList.add('hidden');
 }
 
-// M5-8 休眠状态显示：进度条表现当前疲劳恢复度（fatigue 越小越接近满恢复）
+// M5-8 休眠状态显示：progressBars 展示剩余睡眠时长
 function sleepShow(fatigue, hide){
   const wrap=$('progressWrap'); if(!wrap) return;
   if(hide){ wrap.classList.add('hidden'); return; }
   wrap.classList.remove('hidden');
-  if($('progressLabel')) $('progressLabel').textContent = `🛏 睡眠中 · 疲劳 ${(fatigue||0).toFixed(0)}%`;
-  if($('progressFill')) $('progressFill').style.width = (100-(fatigue||0))+'%';
+  const scene=game && game.scene.getScene('Play');
+  const remain = scene && scene._sleepTargetHr!=null
+    ? Math.max(0, (scene._sleepTargetHr - (scene._sleepElapsedHr||0))).toFixed(1)
+    : Math.max(0, (fatigue||0)).toFixed(0);
+  const rest = scene && scene._sleepTargetHr!=null
+    ? (100 - clamp((scene._sleepElapsedHr||0) / Math.max(1,scene._sleepTargetHr) * 100, 0, 100))
+    : (100-(fatigue||0));
+  if($('progressLabel')) $('progressLabel').textContent = `🛏 睡眠中 · 剩余 ${remain} 游戏小时`;
+  if($('progressFill')) $('progressFill').style.width = rest + '%';
   if($('progressPct')) $('progressPct').textContent = `现实1s=游戏30分钟`;
 }
 
@@ -369,17 +414,22 @@ function interactBuild(id){
   if(!scene || !scene._pendingBuilds || !scene._pendingBuilds[id]) return;
   const inst=scene._pendingBuilds[id];
   if(inst.built){ delete scene._pendingBuilds[id]; return; }
-  // 危险预检：本次交互(1 游戏小时)后体征是否仍安全（氧/水/饱食/疲劳）
-  const V=VITALS_DEF, hour=BUILD_CFG.interactHour, hd=hour/24;   // 1 小时 = 1/24 天
-  const dangerTh=BUILD_CFG.dangerMargin;                          // 0.12 → 剩 12% 即危险
+  // 危险预检：本次交互(1 游戏小时)后体征是否仍安全（氧/水/饱食/疲劳）—— M5-10 用克代谢模型
+  const V=VITALS_DEF, hour=BUILD_CFG.interactHour;            // 1 小时
+  const dangerTh=BUILD_CFG.dangerMargin;                      // 0.12 → 剩 12% 即危险
   const inCab=isInCabin(scene.player.x, scene.player.y);
-  // 预测这项设施的本小时消耗（按 O2 出舱耗 / 水食恒耗 粗略估计，含疲劳)
-  const o2 = (inCab? V.oxygen.inRecover : -V.oxygen.outConsume)*hd;
-  const wat = -V.water.consume*hd, food=-V.food.consume*hd;
-  const fat = INTERACT.fatiguePerHour*hour + V.fatigue.rise*hd;   // M5-6 建造疲劳：按 6.25%/游戏小时
-  const nO2=Core.vitals.oxygen+o2, nWa=Core.vitals.water+wat, nFo=Core.vitals.food+food, nFa=Core.vitals.fatigue+fat;
-  if( nO2 <= V.oxygen.max*BUILD_CFG.dangerMargin || nWa <= V.water.max*BUILD_CFG.dangerMargin
-    || nFo <= V.food.max*BUILD_CFG.dangerMargin || nFa >= V.fatigue.max*(1-BUILD_CFG.dangerMargin) ){
+  const m = metabMult(false, false, true);                    // 建造=交互倍率
+  const o2pct = metabPctPerHour('oxygen', m.o2) * hour;
+  const o2ml  = o2pct/100 * OXYGEN.capML;
+  // 氧：舱内(库足可回满/库缺则瓶下泻) / 出舱(只耗自带瓶)
+  let nO2 = Core.vitals.oxygen;
+  if(!inCab) nO2 = Core.vitals.oxygen - o2pct;
+  else if((Core.resources.oxygen||0) < o2ml) nO2 = Core.vitals.oxygen - o2pct;
+  const nWa = Core.vitals.water - metabPctPerHour('water', m.water) * hour;
+  const nFo = Core.vitals.food  - metabPctPerHour('food',  m.food )  * hour;
+  const nFa = Core.vitals.fatigue + (INTERACT.fatiguePerHour*hour + V.fatigue.rise*(hour/24));  // M5-6 建造疲劳
+  if( nO2 <= 100*dangerTh || nWa <= 100*dangerTh
+    || nFo <= 100*dangerTh || nFa >= 100*(1-dangerTh) ){
     toast(`⚠ 本次施工会让生命体征陷入危险，先休息/补水/进食再继续`);
     return;
   }
@@ -388,13 +438,20 @@ function interactBuild(id){
   scene._interact={ remain:PROGRESS.defaultSec, totalSec:PROGRESS.defaultSec,
     label:`🔨 施工 ${FACILITIES[inst.key].name}…`,
     done:()=>{
-      // 生效：消耗 1 游戏小时，体征按上述推进
+      // 生效：消耗 1 游戏小时，体征按上述推进（氧气按所在舱内外规则结算）
       Core.time += hour*60;
       Core.day = Math.floor(Core.time/DAY_SEC)+1;
-      Core.vitals.oxygen = clamp(Core.vitals.oxygen + o2, 0, V.oxygen.max);
-      Core.vitals.water  = clamp(Core.vitals.water  + wat,0, V.water.max);
-      Core.vitals.food   = clamp(Core.vitals.food   + food,0,V.food.max);
-      Core.vitals.fatigue= clamp(Core.vitals.fatigue+ fat, 0,V.fatigue.max);
+      if(inCab){
+        // 舱内建造耗基地氧库：库足则瓶回满，库缺则瓶按预测下泻
+        const stp = Core.resources.oxygen||0;
+        Core.resources.oxygen = stp >= o2ml ? stp - o2ml : 0;
+        Core.vitals.oxygen = stp >= o2ml ? V.oxygen.max : clamp(Core.vitals.oxygen - o2pct, 0, V.oxygen.max);
+      } else {
+        Core.vitals.oxygen = clamp(Core.vitals.oxygen - o2pct, 0, V.oxygen.max);
+      }
+      Core.vitals.water  = clamp(nWa,0, V.water.max);
+      Core.vitals.food   = clamp(nFo,0, V.food.max);
+      Core.vitals.fatigue= clamp(nFa, 0,V.fatigue.max);
       // 进度 +10%
       inst.prog += BUILD_CFG.interactProgress;
       inst.constructTime += hour*60;
@@ -530,7 +587,9 @@ const Core = {
   planet:null,                      // 当前星球对象
   star:null,                        // M2-4 宿恒星（含 mass/solarMult）
   visitedPlanets:new Set(),         // 已访问
-  resources:{ metal:600, organics:400, energy:20, fuel:120, water:6, oxygen:OXYGEN.initialCM3, food:7000, silicon:0, siliconFuel:0 },
+  resources:{ metal:600, organics:20, energy:20, fuel:120, water:20, oxygen:OXYGEN.initialML, silicon:0, siliconFuel:0 },
+  // M5-10 资源展示单位（可点击循环切换）
+  resUnit:{ metal:'kg', organics:'kg', water:'kg', oxygen:'l' },
   vitals:Object.assign({}, START_LIFE),   // M4-1 前难后易：起始生命缓冲来自数据层
   buildings:{},                     // key -> { level, built, gx, gy, w, h }
   planetStash:{},                   // M2-3 各星球分片快照 { name -> { buildings, resources } }
@@ -1206,18 +1265,18 @@ class PlayScene extends Phaser.Scene {
     // 覆盖内设施才产出（超出范围=停机）
     const effW = (Core.lvl('water') && facilityCovered('water')) ? Core.eff('water').water : 0;
     const effO = (Core.lvl('oxygen')&& facilityCovered('oxygen'))? Core.eff('oxygen').oxygen: 0;
-    const effF = (Core.lvl('farm')   && facilityCovered('farm'))  ? Core.eff('farm').food   : 0;
-    // M5-5 氧气改用 cm³：氧站效能×每效能产氧(cm³/天)，绿植恒产（速率不够消耗）
-    const plantO2 = OXYGEN.plantCM3unitDay * (OXYGEN.plants||0);
-    const oxyProd = (effO*OXYGEN.prodCM3unitDay + plantO2)*powOK*watOK;  // 氧气合成站+绿植实际产氧 cm³/天
+    const effF = (Core.lvl('farm')   && facilityCovered('farm'))  ? Core.eff('farm').organics: 0;
+    // M5-10 氧气改用 ml：氧站效能×每效能产氧(ml/天)，绿植按 15ml/分 恒产（速率当作产氧源补充氧库）
+    const plantO2 = OXYGEN.plantMLmin*60*24 * (OXYGEN.plants||0);
+    const oxyProd = (effO*OXYGEN.prodMLunitDay + plantO2)*powOK*watOK;  // 氧气合成站+绿植实际产氧 ml/天
     const watProd = effW*powOK;         // 净水器实际产水 kg/天
-    const fooProd = effF*powOK*watOK;   // 作物舱实际产能 kJ/天
+    const orgProd = effF*powOK*watOK;   // 作物舱实际产有机物 kg/天（供进食）
     // 储备资源同样累加（供跃迁/交易/展示）——M1-6 无限仓库直入
-    // M3-3：星球特色系数接入——水 × spec.waterFuel，产氧/产食 × spec.waterFuel（有机物体系）
+    // M3-3：星球特色系数接入——水 × spec.waterFuel，产氧/产有机 × spec.waterFuel/spec.organics
     const specW = planetSpec('waterFuel'), specR = planetSpec('metal'), specO = planetSpec('organics');
     storeAdd('water',  watProd*dayRate * specW);
-    storeAdd('oxygen', oxyProd*dayRate * specW);   // M5-5 单位 cm³
-    storeAdd('food',   fooProd*dayRate * specO);
+    storeAdd('oxygen', oxyProd*dayRate * specW);   // M5-10 单位 ml
+    storeAdd('organics', orgProd*dayRate * specO); // M5-10 作物舱转产有机物（kg/天）
     // M5-7 采集资源改由"无人机站"的采集无人机外出事件产出（见 tickStations），
     // 已移除"环绕基地漫游的无人采集机"自动产出。
     tickStations(dayRate);
@@ -1230,41 +1289,44 @@ class PlayScene extends Phaser.Scene {
     }
 
 
-    // ===== 宇航员属性面板（M5-3）：舱内免氧、出舱耗氧；水分/饱食随活动消耗；疲劳恒定 =====
+    // ===== 宇航员属性面板（M5-3/M5-10）：舱内耗库呼吸、出舱耗自带瓶；水/饱食/疲劳随活动 =====
     const V=VITALS_DEF;
     const inCabin = isInCabin(scene.player.x, scene.player.y);
-    // 活动倍率：行走×1.5，采集×2，停止×1
-    let actMult = 1;
-    if(vx!==0 || vy!==0){ actMult = V.water.walkMult; }   // 行走
-    if(scene._gatherWorkT>0){ scene._gatherWorkT-=d; if(scene._gatherWorkT<0) scene._gatherWorkT=0; actMult=Math.max(actMult, V.water.workMult); } // 采集
-    // M5-5 氧气：舱内氧气槽恒回满，直接消耗基地氧库(cm³)；氧库耗尽则氧气槽下泻(窒息)
-    {
-      const need = OXYGEN.consumeCM3perDay*dayRate;          // 本帧一人耗氧(cm³)
+    // 活动标记：行走 / 交互（采集为劳作）
+    const moving = (vx!==0 || vy!==0);
+    const interacting = scene._gatherWorkT>0;
+    if(scene._gatherWorkT>0){ scene._gatherWorkT-=d; if(scene._gatherWorkT<0) scene._gatherWorkT=0; }
+    const m = metabMult(sleeping, moving, interacting);
+    const gh = effD/3600;                                    // 本帧游戏小时
+    // M5-10 氧气：基础 250ml/分(=15000ml/h)，倍率→瓶%
+    const o2pct = metabPctPerHour('oxygen', m.o2) * gh;
+    const o2ml  = o2pct/100 * OXYGEN.capML;
+    // 舱内：从基地氧库呼吸，库足则瓶回满(100%)，库缺则瓶下泻(窒息风险)；出舱：只耗自带瓶，不耗基地氧库（修复bug）
+    if(inCabin){
       const stock = Core.resources.oxygen||0;
-      if(inCabin){
-        if(stock >= need){ Core.resources.oxygen = stock - need; Core.vitals.oxygen = V.oxygen.max; } // 舱内：槽保持100%
-        else { Core.resources.oxygen = 0; Core.vitals.oxygen = clamp(Core.vitals.oxygen - V.oxygen.outConsume*dayRate, 0, V.oxygen.max); }
-      } else { // 出舱：改用自身氧气槽(应急)，同时仍少量耗库(舱供不足则无)
-        Core.resources.oxygen = inCabin ? 0 : Math.max(0, stock - need*0.5);
-        Core.vitals.oxygen = clamp(Core.vitals.oxygen - V.oxygen.outConsume*dayRate, 0, V.oxygen.max);
-      }
+      if(stock >= o2ml){ Core.resources.oxygen = stock - o2ml; Core.vitals.oxygen = V.oxygen.max; }
+      else { Core.resources.oxygen = 0; Core.vitals.oxygen = clamp(Core.vitals.oxygen - o2pct, 0, V.oxygen.max); }
+    } else {
+      Core.vitals.oxygen = clamp(Core.vitals.oxygen - o2pct, 0, V.oxygen.max);
     }
-    // 水分 / 饱食度：一直消耗 × 活动倍率（休眠时耗速为正常的一半）
-    const sleepMul = sleeping ? 0.5 : actMult;
-    Core.vitals.water = clamp(Core.vitals.water - V.water.consume*sleepMul*dayRate, 0, V.water.max);
-    Core.vitals.food  = clamp(Core.vitals.food  - V.food.consume *sleepMul*dayRate, 0, V.food.max);
-    // M5-8 疲劳：休眠时按每小时 12.5%×舒适系数 恢复；否则恒定上升；
-    // 休眠中水/饱食任一 <10% 或疲劳归零（且入睡时有疲劳）→ 强制/自动醒来，防止"一觉睡死"
+    // 水分(基础100g/h) / 饱食(基础80g/h) → %：水交互×2，饱食运动或交互×2，休眠均×0.5
+    Core.vitals.water = clamp(Core.vitals.water - metabPctPerHour('water', m.water) * gh, 0, V.water.max);
+    Core.vitals.food  = clamp(Core.vitals.food  - metabPctPerHour('food',  m.food )  * gh, 0, V.food.max);
+    // M5-10 疲劳：休眠按固定时长恢复，时间加速；否则恒定上升
     if(sleeping){
-      const sleepBonus = 1 + (Core.vitals.comfort||0)*0.01;   // 舒适越高恢复越快
-      Core.vitals.fatigue = clamp(Core.vitals.fatigue - PROGRESS.sleepFatiguePerHour*sleepBonus*(effD/3600), 0, V.fatigue.max); // effD/3600=本帧游戏小时
-      const woke = (Core.vitals.fatigue<=0 && (scene._sleepStartFatigue>0))      // 睡够自然醒
-        || Core.vitals.water < PROGRESS.sleepWakeThreshold                          // 水分过低被迫醒
-        || Core.vitals.food  < PROGRESS.sleepWakeThreshold;                         // 饱食过低被迫醒
+      scene._sleepElapsedHr = (scene._sleepElapsedHr||0) + gh;
+      const sleepBonus = 1 + (Core.vitals.comfort||0)*0.01;  // 舒适越高恢复越快
+      Core.vitals.fatigue = clamp(Core.vitals.fatigue - PROGRESS.sleepFatiguePerHour*sleepBonus*gh, 0, V.fatigue.max);
+      // 睡够预设时长 或 水/饱食过低 → 自动醒来，防止"一觉睡死"
+      const woke = (scene._sleepElapsedHr >= (scene._sleepTargetHr||0))
+        || Core.vitals.water < PROGRESS.sleepWakeThreshold
+        || Core.vitals.food  < PROGRESS.sleepWakeThreshold;
       if(woke){
         if(Core.vitals.water < PROGRESS.sleepWakeThreshold || Core.vitals.food < PROGRESS.sleepWakeThreshold){
           toast('⚠ 水分/饱食过低，被迫醒来补充');
           logEvent('⚠','休眠中断','水分或饱食过低（<10%），被迫醒来', '先饮水/进食再继续');
+        } else {
+          toast('☀️ 睡眠时长已足，精神饱满地醒来');
         }
         sleepShow(null, true);  // 隐藏睡眠进度
         wakeUp();
@@ -1963,10 +2025,10 @@ function renderClock(){
 
 function statHelp(k){
   const tips={
-    oxygen:'氧气：舱内氧气槽恒回满，但会持续消耗［基地氧库·cm³］；出舱改用自身应急氧气槽，耗尽窒息。造【氧气合成站】补充氧库（绿植产氧速率有限）。',
-    water:'水分：一直消耗，行走/采集更快。在舱内【饮水机】喝水恢复（消耗仓库水）。',
-    food:'饱食度：一直消耗，行走/采集更快。在舱内【食物合成机】进食恢复（消耗有机物）。',
-    fatigue:'疲劳：恒速上升。靠近基地主舱休息可较快恢复（舒适度越高恢复越快）。',
+    oxygen:'氧气：自带氧气瓶(120L)，舱内呼吸基地氧库并恒回满，出舱用瓶、耗尽窒息。绿植产氧极慢，造【氧气合成站】补氧库。',
+    water:'水分：总量 1500g，基础耗 100g/h，交互×2、休眠×0.5。舱内【饮水机】按缺量补满（消耗仓库水）。',
+    food:'饱食度：总量 1500g，基础耗 80g/h，运动/交互×2、休眠×0.5。舱内【食物合成机】直接消耗有机物补满。',
+    fatigue:'疲劳：恒速上升。休眠舱可在一段时间内快速消除（睡眠时长=疲劳÷[12.5%×(1+舒适/100)]，向上取整游戏小时）。',
   };
   toast(tips[k]||'');
 }
@@ -1992,27 +2054,58 @@ function renderBuildResTop(){
 
 // M5-3 资源显示（直角框，不显示容量——仓库无限）；M5-6 加单位显示
 // M5-8 各资源警示阈值：低于 warn 变黄、低于 crit 变红（"接近枯竭"）
+// M5-10 去除"食物"资源；内部基准：金属/有机物/水=kg，氧气=ml；可点击切换单位
 const RES_KEYS=[
-  ['metal','🟤','金属','kg',   80,30],['organics','🌿','有机物','kg',  60,20],
-  ['water','💧','水','kg',      3, 1],['oxygen','🫁','氧','cm³',  400000,150000],
-  ['food','🍖','食物','kJ',   3000,1200],['energy','⚡','能量','kWh',  50, 15],
-  ['fuel','⛽','燃料','kg',     40, 15],
+  ['metal','🟤','金属',  80, 20],['organics','🌿','有机物', 15, 5],
+  ['water','💧','水',    5, 1],['oxygen','🫁','氧',  400000,150000],
+  ['energy','⚡','能量', 50, 15],['fuel','⛽','燃料', 40, 15],
 ];
+// M5-10 可切换单位序列（内储基准：kg / ml）
+const RES_UNIT_CHOICES={ metal:['kg','t'], organics:['g','kg','t'], water:['g','kg','t'], oxygen:['ml','l'] };
+// 内部基准值 → 当前单位数值
+function resValInUnit(k,v){
+  const u=Core.resUnit[k]||'kg';
+  if(k==='oxygen') return u==='l' ? v/1000 : v;   // 内储 ml
+  if(u==='g') return v*1000;
+  if(u==='t') return v/1000;
+  return v;                                        // 'kg'
+}
+// 按当前单位格式化资源数值（不带单位后缀）
+function fmtResVal(k,v){
+  const d=resValInUnit(k,v);
+  if(!isFinite(d)) return '0';
+  if(Math.abs(d)>=100000) return Math.round(d).toLocaleString('zh-CN');
+  if(Math.abs(d)>=100) return Math.round(d)+'';
+  if(Math.abs(d)>=10) return d.toFixed(1).replace(/\.0$/,'');
+  if(Math.abs(d)>=1) return d.toFixed(2).replace(/\.?0+$/,'');
+  return d.toFixed(2);
+}
+// 点击资源行循环切换显示单位
+function cycleResourceUnit(k){
+  const arr=RES_UNIT_CHOICES[k]; if(!arr) return;
+  let i=arr.indexOf(Core.resUnit[k]); i=(i+1)%arr.length;
+  Core.resUnit[k]=arr[i];
+  renderHudResources();
+}
 function renderHudResources(){
   const box=$('resContent'); if(!box) return;
   if(!box.children.length){
-    for(const [k,em,lb,unit] of RES_KEYS){
+    for(const [k,em,lb] of RES_KEYS){
       const row=document.createElement('div'); row.className='res-line'; row.dataset.r=k;
       row.innerHTML=`<span>${em} ${lb}</span><b></b><em class="res-unit"></em>`;
-      row.querySelector('.res-unit').textContent=unit;
+      row.onclick=()=>cycleResourceUnit(k);
+      row.title='点击切换单位';
       box.appendChild(row);
     }
   }
-  for(const [k,em,lb,unit,warn,crit] of RES_KEYS){
+  for(const [k,em,lb,warn,crit] of RES_KEYS){
     const row=box.querySelector(`[data-r="${k}"]`); if(!row) continue;
     const v=Core.resources[k]||0;
-    row.querySelector('b').textContent = fmtStockVal(k, v);
-    // M5-8 资源警示色：接近枯竭→红，较低→黄，其余正常
+    row.querySelector('b').textContent = fmtResVal(k, v);
+    // M5-10 单位随切换实时刷新；氧气需贴终态单位
+    const rowUnit = row.querySelector('.res-unit');
+    rowUnit.textContent = Core.resUnit[k] || '';
+    // M5-8 资源警示色：接近枯竭→红，较低→黄，其余正常（与当前展示单位无关，基于内储值）
     let level='';
     if(typeof crit==='number' && v<=crit) level='crit';
     else if(typeof warn==='number' && v<=warn) level='warn';
@@ -2020,15 +2113,8 @@ function renderHudResources(){
     row.classList.toggle('warn', level==='warn');
   }
 }
-// M5-5 仓库数值格式化：氧气用 立方厘米(cm³) 展示（K/M 缩略），其余沿用原格式
-function fmtStockVal(k,v){
-  if(k==='oxygen'){
-    if(v>=1e6) return (v/1e6).toFixed(2)+'M';
-    if(v>=1e3) return (v/1e3).toFixed(1)+'k';
-    return Math.round(v)+'';
-  }
-  return fmt(v,0);
-}
+// M5-10 仓库数值格式化：按当前单位换算（数值主值，单位由调用方给出）
+function fmtStockVal(k,v){ return fmtResVal(k,v); }
 
 /* ---------- 建造界面 ---------- */
 function enterBuild(focusKey){
@@ -2040,17 +2126,16 @@ function exitBuild(){
 }
 
 /* ---------- 无限仓库界面（M1-6） ---------- */
-// 仓库展示的资源（含单位与图标），来自 STOCK_DEF 类似表，但用本游戏 Core.resources 键
+// 仓库展示的资源（含单位与图标），M5-10 去除"食物"，单位随切换实时刷新
 const STORAGE_VIEW=[
-  {k:'metal',    icon:'🟤', label:'金属',   unit:'kg'},
-  {k:'organics', icon:'🌿', label:'有机物', unit:'kg'},
-  {k:'water',    icon:'💧', label:'水分',   unit:'kg'},
-  {k:'oxygen',   icon:'🫁', label:'氧气',   unit:'cm³'},
-  {k:'food',     icon:'🌾', label:'食物',   unit:'kJ'},
-  {k:'fuel',     icon:'⛽', label:'燃料',   unit:'kg'},
-  {k:'energy',   icon:'⚡', label:'能量',   unit:'kWh'},
-  {k:'silicon',  icon:'💠', label:'硅岩',   unit:'kg'},
-  {k:'siliconFuel', icon:'🔥', label:'硅岩燃料', unit:'kg'},
+  {k:'metal',    icon:'🟤', label:'金属'},
+  {k:'organics', icon:'🌿', label:'有机物'},
+  {k:'water',    icon:'💧', label:'水分'},
+  {k:'oxygen',   icon:'🫁', label:'氧气'},
+  {k:'fuel',     icon:'⛽', label:'燃料'},
+  {k:'energy',   icon:'⚡', label:'能量'},
+  {k:'silicon',  icon:'💠', label:'硅岩'},
+  {k:'siliconFuel', icon:'🔥', label:'硅岩燃料'},
 ];
 function enterStorage(){
   hudHide(); $('storageScreen').classList.remove('hidden');
@@ -2067,8 +2152,22 @@ function renderStorage(){
     card.className='facility-card';
     card.innerHTML=`<div class="facility-name"><span style="font-size:22px">${s.icon}</span>
       ${s.label}<span class="facility-lv">∞ 无限</span></div>
-      <div class="facility-desc" style="font-size:20px;font-weight:800;color:#fff">${fmtStockVal(s.k, v)} <span style="font-size:12px;color:var(--ink-dim)">${s.unit}</span></div>`;
+      <div class="facility-desc" data-r="${s.k}" style="font-size:20px;font-weight:800;color:#fff">${fmtStockVal(s.k, v)} <span style="font-size:12px;color:var(--ink-dim)">${Core.resUnit[s.k]||''}</span></div>`;
+    // 可切换单位：点击数值即循环
+    const desc=card.querySelector('.facility-desc');
+    desc.style.cursor='pointer'; desc.title='点击切换单位';
+    desc.addEventListener('click', ()=>{ cycleRawUnit(s.k, v); });
     body.appendChild(card);
+  }
+}
+// 仓库卡片点击切换单位并局部刷新数值（避免整面板重建的绑定丢失）
+function cycleRawUnit(k){
+  const arr=RES_UNIT_CHOICES[k]; if(!arr) return;
+  let i=arr.indexOf(Core.resUnit[k]); i=(i+1)%arr.length;
+  Core.resUnit[k]=arr[i];
+  const desc=$('storageBody').querySelector(`.facility-desc[data-r="${k}"]`);
+  if(desc){
+    desc.innerHTML=`${fmtStockVal(k, Core.resources[k]||0)} <span style="font-size:12px;color:var(--ink-dim)">${Core.resUnit[k]||''}</span>`;
   }
 }
 
@@ -2300,15 +2399,15 @@ function renderBuildList(focus){
   });
 }
 function resIcon(c){ return {metal:'🟤',organics:'🌿',energy:'⚡',fuel:'⛽',water:'💧',oxygen:'🫁',silicon:'💠',siliconFuel:'🔥'}[c]||c; }
-function resUnit(c){ return {metal:'kg',organics:'kg',fuel:'kg',water:'kg',oxygen:'cm³',energy:'kWh',silicon:'kg',siliconFuel:'kg'}[c]||''; }
+function resUnit(c){ return {metal:'kg',organics:'kg',fuel:'kg',water:'kg',oxygen:'ml',energy:'kWh',silicon:'kg',siliconFuel:'kg'}[c]||''; }
 
 function facilityStatsLine(k,lvl){
   const f=FACILITIES[k]; if(!lvl) return f.rateLabel? `（尚未建造，构建后可持续产出）`: '';
   const e=Core.eff(k); const lines=[];
   if(e.energy!==undefined) lines.push(`⚡ 发电 ${e.energy} kWh/天`);
   if(e.water!==undefined) lines.push(`💧 产水 ${e.water} kg/天`);
-  if(e.oxygen!==undefined) lines.push(`🫁 产氧 ${e.oxygen} kg/天`);
-  if(e.food!==undefined) lines.push(`🌾 产能 ${e.food} kJ/天`);
+  if(e.oxygen!==undefined) lines.push(`🫁 产氧 ${(e.oxygen*OXYGEN.prodMLunitDay).toFixed(0)} ml/天`);
+  if(e.organics!==undefined) lines.push(`🌱 产有机物 ${e.organics} kg/天（供进食）`);
   if(e.silicon!==undefined) lines.push(`💠 产硅岩 ${e.silicon} kg/天（星门点火燃料前驱）`);
   if(e.robots!==undefined){
     // M5-7 无人采集机 = 无人机站：每台含 1 采集无人机(飞行器) + 1 探索无人机(履带车)
@@ -2816,7 +2915,7 @@ function restartGame(){
   // M3-4：按选中的难度预设重建四维（重建后 Core.planets[0] 为可扩展的起始星副本）
   rebuildGalaxyFromDiff();
   Core.planet = (Core.planets&&Core.planets[0]) || START_PLANET;
-  Core.resources={ metal:600, organics:400, energy:20, fuel:120, water:6, oxygen:OXYGEN.initialCM3, food:7000, silicon:0, siliconFuel:0 };
+  Core.resources={ metal:600, organics:20, energy:20, fuel:120, water:20, oxygen:OXYGEN.initialML, silicon:0, siliconFuel:0 };
   Core.vitals=Object.assign({}, START_LIFE);   // M4-1 起始生命缓冲来自数据层
   Core.wind=2.0; Core.windT=WIND_CFG.changeSec;      // M5-5 风速(m/s)复位
   Core.robotCtrlT=0;                                  // M5-5 无人采集机远程操控增益复位
@@ -3483,7 +3582,7 @@ function confirmTravelWithCargo(){
   } else {
     // 首次抵达新星球：空基地 + 基础起始资源
     Core.buildings = {};
-    Core.resources = { metal:0, organics:0, energy:0, fuel:0, water:0, oxygen:0, food:0, silicon:0, siliconFuel:0 };
+    Core.resources = { metal:0, organics:0, energy:0, fuel:0, water:0, oxygen:0, silicon:0, siliconFuel:0 };
   }
 
   // 5. 飞船装载的资源卸到目标星球地面
