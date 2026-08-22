@@ -574,6 +574,7 @@
     <button class="fab soft" id="btnLog" title="查看事件日志">📖 日志</button>
     <button class="fab soft" id="btnStarmap" title="建设星门，回归母星终局">✦ 星门</button>
     <button class="fab soft" id="btnSynth" title="合成普通燃料 / 硅岩燃料">⚗️ 合成</button>
+    <button class="fab soft" id="btnBgm" title="切换背景音乐">🎵</button>
     <button class="fab soft" id="btnTravelQuick" title="跃迁到星系地图更省资源">⛽ 燃料</button>
     <span class="bar-sep" id="barSep"></span>
     <button class="fab soft" id="btnSave" title="保存并导出存档到本地文件">💾 保存</button>
@@ -684,13 +685,14 @@
 <script>
   // 本地脚本统一 cache-bust：改动 src/* 后增大 V，强制浏览器重取，避免启发式缓存旧脚本（M2-2 验证踩坑后根治）
   (function(){
-    var V=2026082318;
+    var V=2026082321;
     var files=[
       'src/content/registry.js','src/content/balancing.js','src/content/planets.js',
       'src/content/facilities.js','src/content/life.js','src/content/collect.js','src/content/drone.js','src/content/events.js',
       'src/sim/core.js','src/sim/grid.js','src/sim/power.js','src/sim/tick.js','src/sim/save.js','src/sim/storage.js',
       'src/content/escape.js',
       'src/game/util.js','src/game/textures.js','src/game/fx.js','src/game/interact.js',   // M5-12 抽取自 game.js：工具 / 贴图 / 特效 / 舱内交互
+      'src/game/audio.js',      // M6-2 Web Audio 音效 + BGM + 环境声（游戏方/按钮触发，先于 game.js 加载）
       'game.js'
     ];
     for(var i=0;i<files.length;i++) document.write('<script src="'+files[i]+'?v='+V+'"><\/script>');

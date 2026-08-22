@@ -318,6 +318,7 @@ function placeLake(scene,x,y,size){
  * 用单个 graphics 绘制置于地表(1)与设施(3)之间，并避开基地主舱区。
  * 种子派生确定性随机，重进星球装饰保持稳定。 */
 function addBiomeProps(scene, bio, seed){
+  if(!scene._obstacles) scene._obstacles=[];   // M6-2 兜底：防止任何早期调用路径仍未初始化
   let s=(seed>>>0)||7;
   const rnd=()=>{ s=((s*1103515245)+12345)>>>0; return s/0xffffffff; };
   const spot=()=>{ const a=rnd()*Math.PI*2, r=300+rnd()*950;   // 距基地中心分布带
@@ -792,6 +793,7 @@ class PlayScene extends Phaser.Scene {
     if(!Core.running) return;
     const scene=this;
     const d=dt/1000;
+    if(window.Sfx) Sfx.update(d);          // M6-2 音频帧推进（步音节流 / 雷暴雷声定时）
     _goalTick += d;
     if(_goalTick >= 1.0){ _goalTick = 0; try{ renderGoalCard(); }catch(e){} }
 
@@ -829,6 +831,16 @@ class PlayScene extends Phaser.Scene {
       scene.player.x=clamp(scene.player.x,30,WORLD_W-30);
       scene.player.y=clamp(scene.player.y,30,WORLD_H-30);
       scene.player.flipX=vx<0;
+      if(window.Sfx) Sfx.step(inCabinMov);   // M6-2 脚步音（Sfx 内自带节流，区分舱内/舱外）
+    }
+
+    // ===== M6-2 进出舱室：检测舱内/舱外切换，触发气闸排气声 =====
+    {
+      const nowCab = isInCabin(scene.player.x, scene.player.y);
+      if(scene._wasInCab !== nowCab){
+        if(window.Sfx && scene._wasInCab!==undefined) Sfx.play('airlock', { vol:0.8 });
+        scene._wasInCab = nowCab;
+      }
     }
 
     // ===== M1-4 落点建造：指针跟随 ghost，空格/点击落座，Esc 取消 =====
@@ -891,6 +903,7 @@ class PlayScene extends Phaser.Scene {
         toast(changed && w.key!=='clear'
           ? `⛅ 天气：${w.name} — ${w.desc}`
           : '🌤 天空放晴，日照恢复');
+        if(window.Sfx) Sfx.setWeather(w.key);   // M6-2 切换环境音（雨/雷暴/沙暴/暴风雪/晴空）
       }
     }
     // ===== M5-5 风速演化：单位 m/s。每 changeSec(5 分钟=300 现实秒) 刷新一次，档位随风速天气 =====
@@ -3247,6 +3260,42 @@ function exitGoal(){ $('goalScreen').classList.add('hidden'); hudShow(); }
   // M3-4：渲染菜单难度选择 UI（开局即可观察四维）
   renderDiffSelector();
 
+  // ===== M6-2 音频初始化：需在用户手势内 unlock（自动播放策略），进入游戏后默认开 BGM-0 =====
+  const initAudio = function(){
+    if(!window.Sfx || window._audioInit) return;
+    window._audioInit = true;
+    try{ Sfx.unlock(); Sfx.setBgm(0); }catch(e){}
+  };
+  // 点击开始/继续时初始化音频（此刻正处于用户手势中）
+  $('btnStart').addEventListener('click', initAudio, { once:true });
+  $('btnContinue').addEventListener('click', initAudio, { once:true });
+  // 兜底：任意首次鼠标/触摸手势也能解锁（防止个别进入路径漏了 unlock）
+  document.addEventListener('pointerdown', initAudio, { once:true });
+  // 全局 UI 按钮点击音效：委托捕获 .panel-btn/.fab/.menu-btn 的点击
+  document.addEventListener('click', (e)=>{
+    if(window.Sfx && window._audioInit){
+      const t = e.target && e.target.closest && e.target.closest('.panel-btn,.fab,.menu-btn');
+      if(t){ Sfx.play('click', { vol:0.7 }); }
+    }
+  });
+  // BGM 切换：背景0 → 背景1 → 关闭 → 背景0 …
+  let bgmIdx = 0;
+  $('btnBgm').addEventListener('click', ()=>{
+    if(!window.Sfx){ return; }
+    if(!window._audioInit){ initAudio(); }
+    bgmIdx = (bgmIdx+1) % 3;              // 0/1/off
+    const idx = bgmIdx; const next = idx===0 ? 0 : (idx===1 ? 1 : -1);
+    Sfx.setBgm(next);
+    Sfx.play('click', { vol:0.7 });
+    $('btnBgm').textContent = next<0 ? '🎵✕' : (next===0 ? '🎵1' : '🎵2');
+    $('btnBgm').title = next<0 ? '背景音乐：关（点击恢复）' : `背景音乐：曲目 ${next+1}`;
+    // 同步"更多"弹层里的音乐副本文案（折叠态入口也能看到当前曲目）
+    const ov=$('hudOverflowPanel');
+    if(ov){ ov.querySelectorAll('button').forEach(c=>{
+      if(c.textContent && c.textContent.startsWith('🎵')){ c.textContent=$('btnBgm').textContent; c.title=$('btnBgm').title; }
+    }); }
+  });
+
   // 星空背景（菜单）
   spawnStars($('menuStars'), 90);
 
@@ -3342,6 +3391,7 @@ function initHudAdaptive(){
     btnStorage:()=>enterStorage(), btnLog:()=>openEventLog(), btnStarmap:()=>enterStarmap(),
     btnTravelQuick:()=>addFuel(), btnSave:()=>exportSaveFile(), btnExit:()=>exitGame(),
     btnStats:()=>enterResMonitor(),
+    btnSynth:()=>enterSynth(), btnBgm:()=>{$('btnBgm').click();},   // M6-2 折叠态转发需含合成面板/音乐钮
   };
   const btns=Array.from(bar.querySelectorAll('button.fab')).filter(b=>b.id!=='btnMore');
   const coreIds=['btnBuild','btnMap'];                        // 核心项永远留在底栏

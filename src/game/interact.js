@@ -21,6 +21,7 @@ function doPodAction(key){
       done:()=>{
         Core.resources.water -= needKg;
         Core.vitals.water = VITALS_DEF.water.max;
+        if(window.Sfx) Sfx.play('drink');   // M6-2 饮水音效
         pixelBurst(scene, scene.player.x, scene.player.y, { n:8, colors:[0x74c0fc,0xa5d8ff], up:true, spread:60, depth:18 });
         toast(`💧 饮水，水分回满（补水 ${needGram}g · 耗时 5 秒）`);
         logEvent('💧', '饮水', `消耗仓库水 ${needGram}g，水分回满`, `耗时 5 秒`);
@@ -37,6 +38,7 @@ function doPodAction(key){
       done:()=>{
         Core.resources.organics -= needKg;
         Core.vitals.food = VITALS_DEF.food.max;
+        if(window.Sfx) Sfx.play('eat');     // M6-2 进食音效
         pixelBurst(scene, scene.player.x, scene.player.y, { n:8, colors:[0xffce6b,0xffa94d], up:true, spread:60, depth:18 });
         toast(`🍖 进食，饱食回满（补充 ${needGram}g 有机物）`);
         logEvent('🍖', '进食', `消耗有机物 ${needGram}g，饱食回满`, `耗时 5 秒`);
@@ -52,6 +54,7 @@ function doPodAction(key){
     scene._sleepTargetHr = Math.ceil(fa / ((1 + cmf/100) * PROGRESS.sleepFatiguePerHour));
     scene._sleepElapsedHr = 0;
     scene._sleeping = true;
+    if(window.Sfx) Sfx.play('sleep');            // M6-2 入睡音效
     // M5-14 睡眠动画：宇航员躺进休眠舱
     if(scene.player){
       if(scene.textures && scene.textures.exists('astroSleep')) scene.player.setTexture('astroSleep');
@@ -99,6 +102,7 @@ function interactBuild(id){
   scene._interact={ remain:PROGRESS.defaultSec, totalSec:PROGRESS.defaultSec,
     label:`🔨 施工 ${FACILITIES[inst.key].name}…`,
     done:()=>{
+      if(window.Sfx) Sfx.play('build');            // M6-2 施工敲击音效（每 +10% 一次）
       // 生效：消耗 1 游戏小时，体征按上述推进（氧气按所在舱内外规则结算）
       Core.time += hour*60;
       Core.day = Math.floor(Core.time/DAY_SEC)+1;
@@ -158,6 +162,7 @@ function gatherPoint(scene, spr){
   scene._interact={ remain:PROGRESS.gatherSec, totalSec:PROGRESS.gatherSec,
     label:`⛏ 正在采集${type==='metal'?'金属':'有机物'}…`,
     done:()=>{
+      if(window.Sfx) Sfx.play('gather');           // M6-2 采集音效
       // M5-5 采集交互时长：本次收集推进 gatherMin 分钟(游戏时间)，体征按此演算(出舱耗氧)
       advanceInteractionTime(INTERACT.gatherMin);
       storeAdd(type==='metal'?'metal':'organics', amt);   // M1-6 无限仓库入库
