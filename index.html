@@ -91,21 +91,25 @@
   #hud.hidden{opacity:0;pointer-events:none;}
 
   /* 左上信息区：资源显示 + 宇航员属性（直角材质，无圆角） */
-  .hud-left{position:absolute;left:12px;top:12px;display:flex;flex-direction:column;gap:10px;pointer-events:none;max-width:272px;}
+  .hud-left{position:absolute;left:12px;top:12px;display:flex;flex-direction:column;gap:10px;pointer-events:none;}
   .corner-box{
     pointer-events:auto;border-radius:0;              /* 直角 */
     background:var(--glass-fill);border:1px solid var(--glass-line);border-left:3px solid var(--accent);
     backdrop-filter:blur(var(--glass-blur));box-shadow:var(--glass-inner),0 4px 14px rgba(0,0,0,.22);
     padding:8px 10px;
+    width:max-content;min-width:190px;max-width:64vw;   /* 自适应变长：随内容撑开 */
   }
   .cb-head{font-size:11px;color:var(--ink-dim);letter-spacing:.1em;margin-bottom:6px;}
   .res-chips{display:flex;flex-direction:column;gap:3px;}
-  .res-line{display:flex;justify-content:space-between;gap:8px;font-size:12px;color:var(--ink);}
+  .res-line{display:flex;justify-content:space-between;align-items:center;gap:10px;font-size:12px;color:var(--ink);white-space:nowrap;}
   .res-line b{font-variant-numeric:tabular-nums;color:#fff;font-weight:700;}
   /* M5-6 资源单位小标 */
   .res-line .res-unit{font-style:normal;font-size:10px;color:var(--ink-dim);margin-left:auto;align-self:center;}
-  .astro-bars{display:flex;flex-direction:column;gap:6px;}
-  .astro-row{display:grid;grid-template-columns:46px 1fr 40px;align-items:center;gap:8px;font-size:12px;}
+  /* M5-8 资源警示色：较低时黄色(warn)、接近枯竭时红色(crit) */
+  .res-line.warn b{color:var(--warn);}
+  .res-line.crit b{color:var(--danger);}
+  .astro-bars{display:flex;flex-direction:column;gap:6px;min-width:230px;}
+  .astro-row{display:grid;grid-template-columns:52px 1fr 42px;align-items:center;gap:8px;font-size:12px;}
   .astro-row .lbl{color:var(--ink-dim);}
   .astro-row .val{text-align:right;color:#fff;font-weight:700;font-variant-numeric:tabular-nums;}
   .astro-bar{height:7px;background:rgba(255,255,255,.12);overflow:hidden;}
@@ -124,8 +128,8 @@
   #clockDial{position:relative;width:72px;height:72px;border-radius:50%;border:2px solid rgba(255,255,255,.4);margin:0 auto;
     box-shadow:var(--glass-inner),0 4px 16px rgba(0,0,0,.35);transition:background .8s ease;overflow:hidden;}
   #clockTicks{position:absolute;inset:0;}
-  #clockTicks i{position:absolute;left:50%;top:50%;width:2px;height:4px;margin-left:-1px;background:rgba(255,255,255,.5);transform-origin:0 -36px;border-radius:1px;}
-  #clockTicks i.major{height:7px;width:2.5px;margin-left:-1.25px;background:rgba(255,255,255,.9);}
+  #clockTicks i{position:absolute;left:50%;top:50%;width:2px;height:6px;margin:-3px 0 0 -1px;background:rgba(255,255,255,.5);border-radius:1px;}
+  #clockTicks i.major{height:9px;width:2.5px;margin:-4.5px 0 0 -1.25px;background:rgba(255,255,255,.9);}
   #clockHandWrap{position:absolute;inset:0;transition:transform .3s linear;}
   #clockHand{position:absolute;left:50%;top:6px;width:2.5px;height:30px;margin-left:-1.25px;background:#fff;border-radius:2px;box-shadow:0 0 4px rgba(0,0,0,.5);}
   #clockHub{position:absolute;left:50%;top:50%;width:7px;height:7px;margin:-3.5px 0 0 -3.5px;border-radius:50%;background:#fff;box-shadow:0 0 5px rgba(255,255,255,.7);}
@@ -218,6 +222,13 @@
   .drone-manual .panel-btn{font-size:11px;padding:7px 12px;}
   .drone-manual .panel-btn.on{background:rgba(88,196,255,.22);border-color:var(--accent);color:#fff;}
   .drone-empty{color:var(--ink-dim);font-size:13px;text-align:center;padding:40px 0;line-height:1.8;}
+
+  /* ============ M5-8 电网网络面板 ============ */
+  .power-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin-top:6px;}
+  .power-cell{background:rgba(255,255,255,.04);border:1px solid var(--glass-line);border-radius:12px;padding:12px;text-align:center;}
+  .power-cell .pc-icon{font-size:24px;line-height:1;}
+  .power-cell .pc-name{font-size:11px;color:var(--ink-dim);margin:6px 0 4px;}
+  .power-cell .pc-val{font-size:14px;font-weight:800;color:#fff;font-variant-numeric:tabular-nums;}
 
   /* ============ 星球地图界面 ============ */
   .map-header{position:relative;z-index:2;display:flex;align-items:center;gap:14px;padding:18px 22px;border-bottom:1px solid var(--glass-line);background:var(--glass-header);backdrop-filter:blur(var(--glass-blur));box-shadow:var(--glass-inner);}
@@ -500,6 +511,8 @@
     <button class="fab" id="btnBuild" title="基地建造">🏗 建造</button>
     <button class="fab alt" id="btnMap" title="星系航图">🌌 星系</button>
     <button class="fab soft" id="btnStorage" title="查看无限仓库库存">📦 仓库</button>
+    <button class="fab soft" id="btnPower" title="查看电网网络信息（发电/耗电/蓄电）">⚡ 电网</button>
+    <button class="fab soft" id="btnRange" title="切换显示/隐藏无线供电范围（淡蓝方块）">📡 范围</button>
     <button class="fab soft" id="btnLog" title="查看事件日志">📖 日志</button>
     <button class="fab soft" id="btnStarmap" title="建设星门，回归母星终局">✦ 星门</button>
     <button class="fab soft" id="btnTravelQuick" title="跃迁到星系地图更省资源">⛽ 燃料</button>
@@ -538,6 +551,16 @@
     <div class="build-res" id="droneRes" style="margin-left:auto"></div>
   </div>
   <div class="build-body" id="droneBody" style="grid-template-columns:1fr;align-content:start;"></div>
+</div>
+
+<!-- ================= M5-8 电网网络界面 ================= -->
+<div id="powerScreen" class="screen hidden">
+  <div class="build-header">
+    <button class="panel-btn soft back-btn" id="btnPowerBack">← 返回基地</button>
+    <h2>⚡ 电网网络</h2>
+    <div class="build-res" id="powerRes" style="margin-left:auto"></div>
+  </div>
+  <div class="build-body" id="powerBody" style="grid-template-columns:1fr;align-content:start;"></div>
 </div>
 
 <div id="toast"></div>

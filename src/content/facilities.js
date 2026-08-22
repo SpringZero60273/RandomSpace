@@ -25,7 +25,7 @@
       base: { cost:{ metal:300, organics:40 }, robots:1 }, rateLabel:'增加', rateUnit:'采集机',
       needEnergy:1.5, grid:{ w:1, h:1 } },
     tower:  { key:'tower',  name:'无线电力塔', emoji:'📡', icon:'📡', desc:'扩大无线电力覆盖范围，向更远的设施输电。',
-      base: { cost:{ metal:160, organics:0 }, power:{ radius:300 } }, rateLabel:'扩覆盖', rateUnit:'半径+',
+      base: { cost:{ metal:160, organics:0 }, power:{ radius:210 } }, rateLabel:'扩覆盖', rateUnit:'半径+',   // M5-8 塔方形半径3格=210px
       powerTower: true, grid:{ w:1, h:1 } },
     heater: { key:'heater', name:'供暖器', emoji:'🔥', icon:'🔥', desc:'维持舱内适宜温度，防止失温。',
       base: { cost:{ metal:180, organics:60 }, heat:2.4 }, rateLabel:'供暖', rateUnit:'° 温差/天',

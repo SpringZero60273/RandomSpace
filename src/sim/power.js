@@ -35,12 +35,12 @@ var SimPower = (globalThis.SimPower = globalThis.SimPower || {});
   // 电流电网集（供 HUD/统计使用）：所有覆盖圆并集，互不重复判定
   SimPower.coverage = sources;   // 引用，供外部展示
 
-  // 某点是否任一覆盖源覆盖（即"带电"）
+  // 某点是否任一覆盖源覆盖（即"带电"）—— M5-8 改为正方形范围（网格对齐），半边长=半径
   SimPower.isCovered = (x, y) => {
     for (let i = 0; i < sources.length; i++) {
       const s = sources[i];
-      const dx = x - s.x, dy = y - s.y;
-      if (dx * dx + dy * dy <= s.r * s.r) return true;
+      const dx = Math.abs(x - s.x), dy = Math.abs(y - s.y);
+      if (dx <= s.r && dy <= s.r) return true;   // 正方形 λ 覆盖：|dx|≤r 且 |dy|≤r
     }
     return false;
   };

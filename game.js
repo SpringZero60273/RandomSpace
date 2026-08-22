@@ -287,7 +287,7 @@ function advanceInteractionTime(mins){
   Core.vitals.fatigue= clamp(Core.vitals.fatigue + (INTERACT.fatiguePerHour + V.fatigue.rise)*(mins/60), 0, V.fatigue.max);
 }
 
-// 执行舱内交互：饮水/进食/无人机操控屏/休眠（M5-7 均带现实读条，读完后跳跃交互时间）
+// 执行舱内交互：饮水/进食/无人机操控屏/休眠（M5-7 均带现实读条，M5-8 饮水/进食读条后不跳跃时间）
 function doPodAction(key){
   const scene=game && game.scene.getScene('Play');
   if(!scene || !scene.pods || !scene.pods[key]) return;
@@ -295,44 +295,38 @@ function doPodAction(key){
   if(scene._interact || scene._sleeping){ toast('⚠ 当前有交互进行中，稍后再试'); return; }
   if(key==='drink'){
     if((Core.resources.water||0) < V.water.drinkCost){ toast('⚠ 仓库没水，先造【净水器】'); return; }
-    // 默认读条 5s，读完再执行饮水（跳跃 1 分钟交互时间）
+    // M5-8 读书条 5s，读完直接补水（不跳跃游戏时间）
     scene._interact={ remain:PROGRESS.defaultSec, totalSec:PROGRESS.defaultSec,
       label:`💧 正在饮水…`,
       done:()=>{
-        advanceInteractionTime(INTERACT.drinkMin);          // M5-5 交互 1 分钟
         Core.resources.water -= V.water.drinkCost;
         Core.vitals.water = clamp(Core.vitals.water + V.water.drinkRecovery, 0, V.water.max);
         pixelBurst(scene, scene.player.x, scene.player.y, { n:8, colors:[0x74c0fc,0xa5d8ff], up:true, spread:60, depth:18 });
-        toast(`💧 饮水 ${INTERACT.drinkMin} 分钟，水分 +${V.water.drinkRecovery}`);
-        logEvent('💧', '饮水', `消耗仓库水 ${V.water.drinkCost} kg，水分 +${V.water.drinkRecovery}`, `耗时 ${INTERACT.drinkMin} 分钟`);
+        toast(`💧 饮水，水分 +${V.water.drinkRecovery}（耗时 5 秒）`);
+        logEvent('💧', '饮水', `消耗仓库水 ${V.water.drinkCost} kg，水分 +${V.water.drinkRecovery}`, `耗时 5 秒`);
       }};
   } else if(key==='eat'){
     if((Core.resources.organics||0) < V.food.eatCost){ toast('⚠ 没有有机物，先采集或造【作物舱】'); return; }
-    // 默认读条 5s，读完再执行进食（跳跃 10 分钟交互时间）
+    // M5-8 读书条 5s，读完直接补饱食（不跳跃游戏时间）
     scene._interact={ remain:PROGRESS.defaultSec, totalSec:PROGRESS.defaultSec,
       label:`🍖 正在进食…`,
       done:()=>{
-        advanceInteractionTime(INTERACT.eatMin);            // M5-5 交互 10 分钟
         Core.resources.organics -= V.food.eatCost;
         Core.vitals.food = clamp(Core.vitals.food + V.food.eatRecovery, 0, V.food.max);
         pixelBurst(scene, scene.player.x, scene.player.y, { n:8, colors:[0xffce6b,0xffa94d], up:true, spread:60, depth:18 });
-        toast(`🍖 进食 ${INTERACT.eatMin} 分钟，饱食度 +${V.food.eatRecovery}`);
-        logEvent('🍖', '进食', `消耗有机物 ${V.food.eatCost} kg，饱食度 +${V.food.eatRecovery}`, `耗时 ${INTERACT.eatMin} 分钟`);
+        toast(`🍖 进食，饱食度 +${V.food.eatRecovery}（耗时 5 秒）`);
+        logEvent('🍖', '进食', `消耗有机物 ${V.food.eatCost} kg，饱食度 +${V.food.eatRecovery}`, `耗时 5 秒`);
       }};
   } else if(key==='drone'){
     // M5-7 无人机操控屏：打开无人机管理界面（查看/手动操控各无人机站）
     enterDrone();
   } else if(key==='sleep'){
-    // M5-7 休眠读条：现实 3s = 游戏 1 小时，默认睡 8 小时 → 现实 24s 读条
-    // 读条期间 _sleeping=true，update 中游戏时间以 1200× 加速流逝，疲劳按睡眠加成消除
-    const hours = 8;
-    const totalSec = Math.round(hours * PROGRESS.sleepSecPerHour);
+    // M5-8 休眠：持续睡眠模式（不走固定读条），时间加速(现实1秒=游戏30分钟)，
+    // 疲劳按每小时 12.5%×舒适系数 恢复；水/饱食任一 <10% 或疲劳归零则自动醒来
     scene._sleepStartFatigue = Core.vitals.fatigue||0;   // 记录入睡时疲劳，判断"睡够自动醒"
     scene._sleeping = true;
-    scene._interact={ remain:totalSec, totalSec,
-      label:`🛏 睡眠中（现实 ${totalSec}s = 游戏 ${hours} 小时）`,
-      done:()=>{ wakeUp(); toast('😴 睡醒，恢复精力'); }};
-    logEvent('🛏', '入睡', `休眠舱睡眠 ${hours} 游戏小时`, '现实 3s = 游戏 1 小时');
+    toast('🛏 进入休眠，时间快速流逝…');
+    logEvent('🛏', '入睡', '休眠舱睡眠', '现实1秒=游戏30分钟');
   }
   if(scene._interact) showProgress(scene._interact.remain, scene._interact.totalSec, scene._interact.label);
 }
@@ -347,6 +341,16 @@ function showProgress(remain, totalSec, label){
 }
 function hideProgress(){
   const wrap=$('progressWrap'); if(wrap) wrap.classList.add('hidden');
+}
+
+// M5-8 休眠状态显示：进度条表现当前疲劳恢复度（fatigue 越小越接近满恢复）
+function sleepShow(fatigue, hide){
+  const wrap=$('progressWrap'); if(!wrap) return;
+  if(hide){ wrap.classList.add('hidden'); return; }
+  wrap.classList.remove('hidden');
+  if($('progressLabel')) $('progressLabel').textContent = `🛏 睡眠中 · 疲劳 ${(fatigue||0).toFixed(0)}%`;
+  if($('progressFill')) $('progressFill').style.width = (100-(fatigue||0))+'%';
+  if($('progressPct')) $('progressPct').textContent = `现实1s=游戏30分钟`;
 }
 
 // M5-7 唤醒：结束休眠（移动 / Esc / 读条结束 / 疲劳清空均触发）
@@ -533,6 +537,7 @@ const Core = {
   cargoManifest:null,               // M2-3 当前装载清单临时状态 { target, loads:{key->amount} }
   robots:0,                         // M5-7 采集无人机总数（= 无人机站数），不再有环绕漫游
   stations:{},                      // M5-7 无人机站表：id -> { level, collect, explore }
+  showPowerRange:false,             // M5-8 电力范围显示开关（默认关闭）
   starmap:{ stage:-1, finished:false },   // M4-2 星门状态机：-1 未启动，0/1/2 阶段，finish=已点火连接母星
   /* 探索无人机状态（M1-3 旧系统，M5-7 已改为无人机站内探索无人机，保留字段兼容存档） */
   drone:{ state:'idle', tx:0, ty:0, cd:0, found:0, enriched:new Set() },
@@ -735,24 +740,26 @@ function makeTextures(scene, palette){
     }
   }
 
-  // —— 宇航员（待机正面：头盔+护目镜+太空服）—— 16×16 → ×3
+  // —— 宇航员（待机正面：头盔+护目镜+太空服+双腿）—— 16 行 → ×3（M5-8 加双腿与靴子）
   const astro=[
     '....AAAA....',
     '...AAAAAA...',
-    '...AVVVVVA...',
-    '...AVVVVVA...',
-    '....AVVVA...',
+    '...AVVVVVA..',
+    '...AVVVVVA..',
+    '....AVVVVA..',
     '....AAAA....',
-    'AA..AAAA..AA',
-    'AAAAAAAAAAA',
-    'AABBBBBBBAA',
-    'AABBBBBBBAA',
-    '.ABBBBBBBA.',
-    '.ABBBBBBBA.',
-    '.ABBBBBBBA.',
-    '.ABBBBBBBA.',
-    '.ACBBBBBBA.',
-    '.ACBBBBBCA.',
+    '.AA..AAAA..AA',
+    'AAAAAAAAAAAA',
+    'AABBBBBBBBAA',
+    'AABBBBBBBBAA',
+    '.ABBBBBBBBA.',
+    '.ABBBBBBBBA.',
+    '..BBBBBBBB..',
+    '..BB....BB..',
+    '..BB....BB..',
+    '..BB....BB..',
+    '..CC....CC..',
+    '..CC....CC..',
   ];
   pixelTex(scene,P,astro,pl,'astro',3,3);
 
@@ -1104,9 +1111,9 @@ class PlayScene extends Phaser.Scene {
 
     // ===== 实时逻辑更新（每天细分） =====
     // M2-1 统一时间基准：1 天 = DAY_SEC(1440) 游戏秒 ≈ 24 现实分钟，与 content/balancing 一致
-    // M5-7 休眠：现实 3s = 游戏 1 小时（时间流逝加快），其余 1:1
+    // M5-8 休眠：现实 1s = 游戏 30 分钟（时间流逝加快），其余 1:1
     const sleeping = !!scene._sleeping;
-    const timeScale = sleeping ? (3600 / PROGRESS.sleepSecPerHour) : 1;
+    const timeScale = sleeping ? PROGRESS.sleepRealSecPerGameSec : 1;
     const effD = d * timeScale;             // 本帧有效游戏秒
     const dayRate = effD / DAY_SEC;         // 本帧经过的游戏天数
     const prevDay = Core.day;
@@ -1181,6 +1188,14 @@ class PlayScene extends Phaser.Scene {
       ? Core.eff('solar').energy * Core.planet.solar * (Core.star?Core.star.solarMult:1) * phaseFactor() * weatherFactor() * (Core.solarDebuff!=null?Core.solarDebuff:1) : 0;
     const solarNet = solarOut - needE;                    // 太阳能覆盖设施后的净能量
     Core.resources.energy = clamp(Core.resources.energy + solarNet*dayRate, 0, window.SimPower? SimPower.batteryCap : 5000); // 蓄电池上限
+    // M5-8 电网统计（供"电网网络"面板）：按游戏时间 1 分钟=1/24 天换算速率
+    Core._gridStats = {
+      producePerMin: solarOut/24,        // 每分钟发电(kWh)
+      consumePerMin: needE/24,           // 每分钟耗电(kWh)
+      battery: Core.resources.energy,    // 蓄电池当前电量(kWh)
+      batteryCap: window.SimPower ? SimPower.batteryCap : 300,
+      coveredCnt: (window.SimPower && SimPower.coverage) ? SimPower.coverage.length : 1,
+    };
 
     // ===== 缺电时按优先级降级：生命设备(氧/水)优先，生产(作物/电力载)后断 =====
     // 需灯塔（覆盖内但产能不足）时：先保证氧/水，再评估作物与通用负载
@@ -1234,17 +1249,28 @@ class PlayScene extends Phaser.Scene {
         Core.vitals.oxygen = clamp(Core.vitals.oxygen - V.oxygen.outConsume*dayRate, 0, V.oxygen.max);
       }
     }
-    // 水分 / 饱食度：一直消耗 × 活动倍率（休眠时仅 30%）
-    const sleepMul = sleeping ? 0.3 : actMult;
+    // 水分 / 饱食度：一直消耗 × 活动倍率（休眠时耗速为正常的一半）
+    const sleepMul = sleeping ? 0.5 : actMult;
     Core.vitals.water = clamp(Core.vitals.water - V.water.consume*sleepMul*dayRate, 0, V.water.max);
     Core.vitals.food  = clamp(Core.vitals.food  - V.food.consume *sleepMul*dayRate, 0, V.food.max);
-    // M5-7 疲劳：休眠时按睡眠加成消除（1.0x + 每点舒适×0.01）；否则恒定上升
+    // M5-8 疲劳：休眠时按每小时 12.5%×舒适系数 恢复；否则恒定上升；
+    // 休眠中水/饱食任一 <10% 或疲劳归零（且入睡时有疲劳）→ 强制/自动醒来，防止"一觉睡死"
     if(sleeping){
-      const sleepBonus = 1 + (Core.vitals.comfort||0)*0.01;   // 舒适越高消除越快
-      const baseRate = 12.5;                                  // 基准 12.5%/游戏小时（舒适0时约8小时清空）
-      Core.vitals.fatigue = clamp(Core.vitals.fatigue - baseRate*sleepBonus*(effD/3600), 0, V.fatigue.max); // effD/3600=本帧游戏小时
-      // 睡够自动醒：仅当入睡时确有疲劳（>0）且已睡到 0；0 疲劳入睡则完整走完读条（跳时间）
-      if(Core.vitals.fatigue<=0 && (scene._sleepStartFatigue||0)>0){ wakeUp(); }
+      const sleepBonus = 1 + (Core.vitals.comfort||0)*0.01;   // 舒适越高恢复越快
+      Core.vitals.fatigue = clamp(Core.vitals.fatigue - PROGRESS.sleepFatiguePerHour*sleepBonus*(effD/3600), 0, V.fatigue.max); // effD/3600=本帧游戏小时
+      const woke = (Core.vitals.fatigue<=0 && (scene._sleepStartFatigue>0))      // 睡够自然醒
+        || Core.vitals.water < PROGRESS.sleepWakeThreshold                          // 水分过低被迫醒
+        || Core.vitals.food  < PROGRESS.sleepWakeThreshold;                         // 饱食过低被迫醒
+      if(woke){
+        if(Core.vitals.water < PROGRESS.sleepWakeThreshold || Core.vitals.food < PROGRESS.sleepWakeThreshold){
+          toast('⚠ 水分/饱食过低，被迫醒来补充');
+          logEvent('⚠','休眠中断','水分或饱食过低（<10%），被迫醒来', '先饮水/进食再继续');
+        }
+        sleepShow(null, true);  // 隐藏睡眠进度
+        wakeUp();
+      } else {
+        sleepShow(Core.vitals.fatigue, false);
+      }
     } else {
       const comfortK = clamp(1.25 - Core.vitals.comfort/100*0.6, 0.65, 1.25);
       Core.vitals.fatigue = clamp(Core.vitals.fatigue + V.fatigue.rise*dayRate*comfortK*(inCabin?0.6:1), 0, V.fatigue.max);
@@ -1783,22 +1809,19 @@ function pixelBurst(scene,x,y,opt){
       duration:rand(420,820),ease:'Quad.easeOut',onComplete:()=>p.destroy()});
   }
 }
-// 无线电力覆盖可视化：为每个覆盖源的辉光圈标定到位，呼吸式淡蓝光晕（M4-4 展示无线电网）
-function syncPowerFx(scene, d){
-  if(!window.SimPower || !scene._pwr) return;
+// 无线电力覆盖可视化（M4-4 呼吸光晕）—— M5-8 改为可切换淡蓝正方形覆盖层
+// 默认不显示(Core.showPowerRange=false)；点击"范围"按钮后叠加边长=半径的正方形线框+淡蓝填充
+function syncPowerFx(scene){
+  if(!window.SimPower) return;
+  if(!scene._pwrGfx){ scene._pwrGfx=scene.add.graphics().setDepth(1); }
+  const g=scene._pwrGfx; g.clear();
+  if(!Core.showPowerRange){ g.setVisible(false); return; }
+  g.setVisible(true);
   const srcs=SimPower.coverage;
-  while(scene._pwr.length<srcs.length){
-    scene._pwr.push(scene.add.image(0,0,'glowTex')
-      .setBlendMode(Phaser.BlendModes.ADD).setAlpha(0.09).setDepth(1));
-  }
-  while(scene._pwr.length>srcs.length){ const g=scene._pwr.pop(); g.destroy(); }
-  const t=Core.time;
-  for(let i=0;i<srcs.length;i++){
-    const s=srcs[i], g=scene._pwr[i];
-    g.setPosition(s.x,s.y);
-    g.setScale(clamp(s.r||300,30,460)/32);                    // glowTex 半径=32
-    g.setAlpha(0.06 + 0.045*Math.sin(t*0.7 + i*1.9));          // 呼吸
-    g.setVisible(true);
+  for(const s of srcs){
+    const size=s.r*2;
+    g.fillStyle(0x58c4ff,0.06).fillRect(s.x-s.r, s.y-s.r, size, size);
+    g.lineStyle(2,0x58c4ff,0.65).strokeRect(s.x-s.r, s.y-s.r, size, size);
   }
 }
 
@@ -1913,7 +1936,7 @@ function renderClock(){
       for(let h=0;h<24;h++){
         const i=document.createElement('i');
         if(h%6===0) i.className='major';
-        i.style.transform='rotate('+(h*15)+'deg)';
+        i.style.transform='rotate('+(h*15)+'deg) translateY(-33px)';   // M5-8 刻度绕盘心铺满一圈
         tk.appendChild(i);
       }
     }
@@ -1968,9 +1991,12 @@ function renderBuildResTop(){
 }
 
 // M5-3 资源显示（直角框，不显示容量——仓库无限）；M5-6 加单位显示
+// M5-8 各资源警示阈值：低于 warn 变黄、低于 crit 变红（"接近枯竭"）
 const RES_KEYS=[
-  ['metal','🟤','金属','kg'],['organics','🌿','有机物','kg'],['water','💧','水','kg'],
-  ['oxygen','🫁','氧','cm³'],['food','🍖','食物','kJ'],['energy','⚡','能量','kWh'],['fuel','⛽','燃料','kg'],
+  ['metal','🟤','金属','kg',   80,30],['organics','🌿','有机物','kg',  60,20],
+  ['water','💧','水','kg',      3, 1],['oxygen','🫁','氧','cm³',  400000,150000],
+  ['food','🍖','食物','kJ',   3000,1200],['energy','⚡','能量','kWh',  50, 15],
+  ['fuel','⛽','燃料','kg',     40, 15],
 ];
 function renderHudResources(){
   const box=$('resContent'); if(!box) return;
@@ -1982,10 +2008,16 @@ function renderHudResources(){
       box.appendChild(row);
     }
   }
-  for(const [k,em,lb,unit] of RES_KEYS){
+  for(const [k,em,lb,unit,warn,crit] of RES_KEYS){
     const row=box.querySelector(`[data-r="${k}"]`); if(!row) continue;
     const v=Core.resources[k]||0;
     row.querySelector('b').textContent = fmtStockVal(k, v);
+    // M5-8 资源警示色：接近枯竭→红，较低→黄，其余正常
+    let level='';
+    if(typeof crit==='number' && v<=crit) level='crit';
+    else if(typeof warn==='number' && v<=warn) level='warn';
+    row.classList.toggle('crit', level==='crit');
+    row.classList.toggle('warn', level==='warn');
   }
 }
 // M5-5 仓库数值格式化：氧气用 立方厘米(cm³) 展示（K/M 缩略），其余沿用原格式
@@ -2040,6 +2072,59 @@ function renderStorage(){
   }
 }
 
+/* ---------- M5-8 电网网络面板：发电/耗电/蓄电统计 ---------- */
+function enterPower(){
+  hudHide(); $('powerScreen').classList.remove('hidden');
+  renderPowerPanel();
+}
+function exitPower(){
+  $('powerScreen').classList.add('hidden'); hudShow();
+}
+function renderPowerPanel(){
+  const body=$('powerBody'); if(!body) return;
+  const st=Core._gridStats||{ producePerMin:0, consumePerMin:0, battery:0, batteryCap:300, coveredCnt:1 };
+  const solarLv = Core.lvl('solar');
+  const net = st.producePerMin - st.consumePerMin;
+  const pct = (st.batteryCap>0)? (st.battery/st.batteryCap*100) : 0;
+  // 覆盖内设施清单
+  const live=[], dead=[];
+  for(const k in FACILITIES){
+    if(!Core.lvl(k) || FACILITIES[k].powerTower) continue;
+    if(facilityCovered(k)) live.push(`${FACILITIES[k].emoji}${FACILITIES[k].name}`);
+    else dead.push(`${FACILITIES[k].emoji}${FACILITIES[k].name}`);
+  }
+  const res=$('powerRes');
+  if(res) res.innerHTML = `⚡ 蓄电池 <b>${st.battery.toFixed(1)}</b> / ${st.batteryCap} kWh`;
+  body.innerHTML = `
+    <div class="drone-station-card">
+      <div class="drone-station-head"><span style="font-size:20px">⚡</span> 电网状态
+        <span class="facility-lv" style="margin-left:auto">${solarLv?('太阳能×'+solarLv):'未建太阳能'}</span></div>
+      <div class="power-grid">
+        <div class="power-cell"><div class="pc-icon">⚡</div><div class="pc-name">每分钟发电</div><div class="pc-val" style="color:var(--good)">+${st.producePerMin.toFixed(2)} kWh/m</div></div>
+        <div class="power-cell"><div class="pc-icon">🔌</div><div class="pc-name">每分钟耗电</div><div class="pc-val" style="color:var(--danger)">-${st.consumePerMin.toFixed(2)} kWh/m</div></div>
+        <div class="power-cell"><div class="pc-icon">${net>=0?'🟢':'🔴'}</div><div class="pc-name">净速率</div><div class="pc-val">${net>=0?'+':''}${net.toFixed(2)} kWh/m</div></div>
+        <div class="power-cell"><div class="pc-icon">🔋</div><div class="pc-name">电网总电量</div><div class="pc-val">${st.battery.toFixed(1)} / ${st.batteryCap} kWh</div></div>
+      </div>
+      <div class="di-sub" style="margin-top:8px">蓄电 <b>${pct.toFixed(0)}%</b> · 覆盖源 <b>${st.coveredCnt}</b> 处</div>
+      <div style="height:7px;background:rgba(255,255,255,.1);border-radius:5px;overflow:hidden;margin-top:6px">
+        <i style="display:block;height:100%;width:${clamp(pct,0,100)}%;background:linear-gradient(90deg,#58c4ff,#7ce0ff);border-radius:5px"></i>
+      </div>
+    </div>
+    <div class="drone-station-card">
+      <div class="drone-station-head"><span style="font-size:20px">🏭</span> 接入电网设施</div>
+      <div class="di-sub" style="line-height:1.9">
+        ${live.length? ('<span style="color:var(--good)">带电运行：</span>'+live.join(' · ')) : '<span style="color:var(--ink-dim)">暂无设施</span>'}
+        ${dead.length? '<br><span style="color:var(--danger)">⚠ 断电停机：</span>'+dead.join(' · ') : ''}
+      </div>
+    </div>`;
+}
+// M5-8 电力范围显示切换：默认关闭，点击叠加/取消淡蓝正方形供电范围
+function togglePowerRange(){
+  Core.showPowerRange = !Core.showPowerRange;
+  const sc=game && game.scene.getScene('Play');
+  if(sc && sc._pwrGfx) sc._pwrGfx.setVisible(Core.showPowerRange);
+  toast(Core.showPowerRange? '📡 已显示无线供电范围（淡蓝方块）' : '📡 已隐藏无线供电范围');
+}
 /* ---------- M5-7 无人机管理界面：查看/手动操控各无人机站 ---------- */
 function enterDrone(){
   syncStations();
@@ -2350,8 +2435,10 @@ function refreshPlayRender(){
   if(!game) return;
   const scene=game.scene.getScene('Play');
   if(!scene||!scene.facilities) return;
-  // M5-5 修复：清掉旧施工脚手架图形（此前未销毁导致黄色待建纹理残留）
+  // M5-8 重建前：一并销毁上次刷新的辅助文本（Lv 徽章 + 待建百分比），防止重叠/残留
   if(scene._scaffoldGfx){ for(const g of scene._scaffoldGfx){ if(g) g.destroy(); } scene._scaffoldGfx=[]; }
+  if(scene._hintTexts){ for(const t of scene._hintTexts){ if(t) t.destroy(); } scene._hintTexts=[]; }
+  scene._hintTexts = scene._hintTexts||[];
   for(const k in scene.facilities){ scene.facilities[k].destroy(); }
   scene.facilities={};
   // 重建已建设施 + 施工脚手架（M5-4 多台）
@@ -2368,16 +2455,18 @@ function refreshPlayRender(){
         spr.setScale(1.6).setDepth(5); spr.setInteractive({useHandCursor:true});
         scene.facilities[b.id]=spr;
         spr.on('pointerdown',()=>{ Core._focus=k; enterBuild(k); });
-        if((b.level||1)>1) scene.add.text(cx, cy-h/2-12,'Lv.'+b.level,
-          {fontSize:'11px',color:'#ffd43b',fontFamily:'inherit'}).setOrigin(0.5).setDepth(6);
+        if((b.level||1)>1){ const lt=scene.add.text(cx, cy-h/2-12,'Lv.'+b.level,
+          {fontSize:'11px',color:'#ffd43b',fontFamily:'inherit'}).setOrigin(0.5).setDepth(6); scene._hintTexts.push(lt); }
       } else {
         // 施工脚手架（未建成）—— 登记到 _scaffoldGfx 供下次刷新销毁
         const fs=scene.add.graphics().setDepth(5);
         fs.fillStyle(0xffd43b,0.22).fillRect(cx-w*CELL/2, cy-h*CELL/2, w*CELL, h*CELL);
         fs.lineStyle(1.5,0xffd43b,0.7).strokeRect(cx-w*CELL/2, cy-h*CELL/2, w*CELL, h*CELL);
         scene._scaffoldGfx.push(fs);
-        scene.add.text(cx, cy-4, '🔨 '+(Math.floor((b.prog||0)*100))+'%',
+        // M5-8 百分比文本登记到 _hintTexts：刷新时随之一并销毁，避免重叠残留
+        const pt=scene.add.text(cx, cy-4, '🔨 '+(Math.floor((b.prog||0)*100))+'%',
           {fontSize:'15px',color:'#ffd43b',fontFamily:'inherit'}).setOrigin(0.5).setDepth(6);
+        scene._hintTexts.push(pt);
       }
     }
   }
@@ -3181,6 +3270,10 @@ function exitGoal(){ $('goalScreen').classList.add('hidden'); hudShow(); }
   $('btnLogBack').addEventListener('click',()=>$('logOverlay').classList.add('hidden'));
   // M5-7 无人机管理界面：返回按钮（进入由舱内"无人机操控屏"触发）
   $('btnDroneBack').addEventListener('click',exitDrone);
+  // M5-8 电网网络面板 + 电力范围显示切换按钮
+  $('btnPower').addEventListener('click',enterPower);
+  $('btnPowerBack').addEventListener('click',exitPower);
+  $('btnRange').addEventListener('click',togglePowerRange);
   // M3-5：引导目标面板
   $('btnGoalAll').addEventListener('click',enterGoal);
   $('btnGoalBack').addEventListener('click',exitGoal);
