@@ -38,9 +38,17 @@
       base: { cost:{ metal:360, organics:80 }, signal:1 }, rateLabel:'信号', rateUnit:'强度+',
       needEnergy:2, grid:{ w:1, h:1 } },
     // M4-2 硅岩精炼器：开采硅岩矿，产出星门点火所需的特殊燃料「硅岩」
-    silicon: { key:'silicon', name:'硅岩精炼器', emoji:'🥽', icon:'🔧', desc:'开采并精炼稀有「硅岩」矿藏——星门点火的特殊燃料来源。每级产能提升，需接电网。',
-      base: { cost:{ metal:520, organics:160 }, silicon:1.2 }, rateLabel:'产硅岩', rateUnit:'kg/天',
-      needEnergy:5, grid:{ w:1, h:1 } },
+    silicon: { key:'silicon', name:'硅岩精炼机', emoji:'🥽', icon:'🔧', desc:'将硅岩提纯为硅岩燃料的装置（硅岩燃料进入合成面板需先建造它）。待机不消耗电量，仅在合成硅岩燃料时一次性消耗。',
+      base: { cost:{ metal:520, organics:160 }, silicon:1.2 }, rateLabel:'前置装置', rateUnit:'—',
+      grid:{ w:1, h:1 } },
+    // M5-17 风力发电机：产能随风速变化，基准 5m/s
+    wind:   { key:'wind',   name:'风力发电机', emoji:'🌬️', icon:'🌬️', desc:'利用风速发电。基准风速 5m/s，每升高 1m/s 产能 +5%，每降低 1m/s 产能 -20%；风速为 0 时不发电。',
+      base: { cost:{ metal:200, organics:0 }, energy:4 }, rateLabel:'发电', rateUnit:'kWh/天',
+      grid:{ w:1, h:1 } },
+    // M5-17 硅岩合成器：消耗金属/水/有机物/氧气合成硅岩，可手动开关
+    siliconSynth: { key:'siliconSynth', name:'硅岩合成器', emoji:'⚗️', icon:'⚗️', desc:'消耗金属/水/有机物与氧气合成硅岩，可手动开关。每小时耗 1kg金属 + 10kg水 + 10kg有机物 + 100000ml氧气，产出 1kg 硅岩。',
+      base: { cost:{ metal:300, organics:80 }, silicon:24 }, rateLabel:'产硅岩', rateUnit:'kg/天',
+      grid:{ w:1, h:1 } },
   };
 
   // 每级放大系数

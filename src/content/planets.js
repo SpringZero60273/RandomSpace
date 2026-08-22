@@ -73,8 +73,8 @@
     unlock:{ type:'none', level:0 },
     desc:'你的迫降之地，资源勉强够用。【特色】资源均衡，适合新手起步。' };
 
-  // 世界尺寸（原 game.js 常量）
-  const WORLD = { width: 2600, height: 2600, baseR: 320, resDirect: 4 };
+  // 世界尺寸（原 game.js 常量）：M5-13 加长地图(左侧开阔，基地不再贴左上被 HUD 遮挡)
+  const WORLD = { width: 3600, height: 2600, baseR: 1300, resDirect: 4 };
 
   // ---- 宿恒星类型表（M2-4 / Design §10.1）----
   // mass 以太阳质量 M☉ 为单位；solarMult 为全星系太阳能产能系数

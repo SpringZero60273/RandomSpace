@@ -22,7 +22,7 @@
     // M5-7 去除精神；舒适度初始 0（睡眠加成 1.0x，每点舒适 +0.01）
     life:   { oxygen: 80, water: 75, food: 75, fatigue: 0, hp:100, temperature: 60, comfort: 0 },
     // M5-10 去除"食物"资源；有机物/纯水 起始 20kg；氧气起始 7200000ml(liquidO2 为 sim 层示意)
-    stocks: { metal: 600, organics: 20, rawWater: 12, pureWater: 20,
+    stocks: { metal: 600, organics: 100, rawWater: 12, pureWater: 20,
               liquidO2: 7200, fuel: 120, hydrogen: 0, rareOre: 0, propellant: 0 },
     grid:   { batteryCap: 300, batteryIgnite: 300, originRange: 400 },
   };

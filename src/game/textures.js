@@ -129,6 +129,24 @@ function makeTextures(scene, palette){
   ];
   pixelTex(scene,P,astro,pl,'astro',3,3);
 
+  // —— 宇航员·休眠躺姿（侧卧在休眠舱内；M5-14）—— 13 行 × 24 列 → ×3
+  const astroSleep=[
+    '......AAAA......AAAAA...',
+    '......AVVVVA...AAAAAAA..',
+    '....AAAAAAAAAAAAAAAAA...',
+    '....BBBBBBBBBBBBBBBBBB..',
+    '....BBBBBBBBBBBBBBBBBB..',
+    '....BBBBBBBBBBBBBBBBBB..',
+    '...BBBBBBBBBBBBBBBBBBB..',
+    '...BBBB...BBBB..BBBBB...',
+    '....BBB....BB....BB.....',
+    '....BBB....BB...BB......',
+    '....BB.....BB...BB......',
+    '....CC.....CC...CC......',
+    '....CC.....CC...CC......',
+  ];
+  pixelTex(scene,P,astroSleep,pl,'astroSleep',3,3);
+
   // —— 阿瑞斯号飞船 —— 12×12 → ×4
   const ship=[
     '.....SS.....',
@@ -258,10 +276,52 @@ function makeTextures(scene, palette){
       '...KKKKKK...',
       '..KLLLLLLK..',
     ],
+    // M5-17 风力发电机（塔杆 + 四叶）
+    wind:[
+      '....HHHH....',
+      '...HHHHHH...',
+      '...HLHHHL...',
+      '..HHHHHHHH..',
+      '..LHLLLLHL..',
+      '..HLHHHHLL..',
+      '..HHHHHHHH..',
+      '...LHHHHL...',
+      '....HHHH....',
+      '.....ZZ.....'],
+    // M5-17 硅岩合成器
+    siliconSynth:[
+      '....LLLL....',
+      '...LEEEEL...',
+      '..LEEEEEEL..',
+      '..LEKKEEEL..',
+      '...LKKLEL...',
+      '....KKKK....',
+      '..KKKKKKKK..',
+      '.KLLLLLLLLK.',
+      '.KLLKKKKLLK.',
+      '.KKKKKKKKKK.'],
   };
   for(const k in facilityIcons){
     pixelTex(scene,P,facilityIcons[k],pl,k+'Tex',3,4);
   }
+  // M5-17 风叶（旋转动画使用）
+  pixelTex(scene,P,[
+    '......Z......',
+    '......Z......',
+    '.H....Z....H.',
+    '..H...Z...H..',
+    '...H..Z..H...',
+    '....Z.Z.Z....',
+    '.....ZZZ.....',
+    '.....ZOZ.....',
+    '.....ZZZ.....',
+    '....Z.Z.Z....',
+    '...H..Z..H...',
+    '..H...Z...H..',
+    '.H....Z....H.',
+    '......Z......',
+    '......Z......',
+  ],pl,'windBlade',2,4);
 
   // —— 采矿机器人（fectB，无人机/机器人小精灵）—— 16×10 → ×3
   const fectB=[
