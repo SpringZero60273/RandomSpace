@@ -85,6 +85,8 @@
   .menu-card li b{color:#fff;}
   .menu-btns{position:relative;z-index:2;margin-top:26px;display:flex;gap:16px;justify-content:center;flex-wrap:wrap;}
   .menu-btns .panel-btn{font-size:17px;padding:14px 34px;}
+  .menu-aux{display:flex;gap:12px;justify-content:center;width:100%;margin-top:6px;}
+  .menu-aux .panel-btn{font-size:13px;padding:8px 20px;}
 
   /* ============ HUD（游戏场景）============ */
   #hud{position:fixed;inset:0;z-index:10;pointer-events:none;transition:opacity .3s;}
@@ -419,6 +421,10 @@
     <button class="panel-btn" id="btnContinue" style="display:none">↻ 继续上次</button>
     <button class="panel-btn" id="btnStart">🚀 开始生存</button>
     <button class="panel-btn secondary" id="btnSettings">⚙ 操作说明</button>
+    <div class="menu-aux">
+      <button class="panel-btn soft" id="btnImport">📂 导入存档</button>
+      <input type="file" id="importFile" accept=".json,application/json" style="display:none" />
+    </div>
   </div>
 </div>
 
@@ -474,7 +480,6 @@
     <div id="galaxyDimBar" style="display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:0 0 12px"></div>
     <div class="map-actions">
       <button class="panel-btn" id="btnTravel">🚀 跃迁至选中星球</button>
-      <button class="fab soft" id="btnAutoFuel" style="padding:12px 18px;font-size:14px">⛽ 补充燃料</button>
       <span id="mapMsg" style="font-size:13px;color:var(--ink-dim)"></span>
     </div>
   </div>
@@ -575,7 +580,6 @@
     <button class="fab soft" id="btnStarmap" title="建设星门，回归母星终局">✦ 星门</button>
     <button class="fab soft" id="btnSynth" title="合成普通燃料 / 硅岩燃料">⚗️ 合成</button>
     <button class="fab soft" id="btnBgm" title="切换背景音乐">🎵</button>
-    <button class="fab soft" id="btnTravelQuick" title="跃迁到星系地图更省资源">⛽ 燃料</button>
     <span class="bar-sep" id="barSep"></span>
     <button class="fab soft" id="btnSave" title="保存并导出存档到本地文件">💾 保存</button>
     <button class="fab soft" id="btnExit" title="保存并退出到主菜单">🚪 退出</button>
@@ -685,7 +689,7 @@
 <script>
   // 本地脚本统一 cache-bust：改动 src/* 后增大 V，强制浏览器重取，避免启发式缓存旧脚本（M2-2 验证踩坑后根治）
   (function(){
-    var V=2026082321;
+    var V=2026082601;
     var files=[
       'src/content/registry.js','src/content/balancing.js','src/content/planets.js',
       'src/content/facilities.js','src/content/life.js','src/content/collect.js','src/content/drone.js','src/content/events.js',

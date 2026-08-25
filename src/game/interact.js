@@ -16,12 +16,14 @@ function doPodAction(key){
     const needKg = needGram/1000;
     if((Core.resources.water||0) < needKg){ toast(`⚠ 现有水不足 ${needGram}g，先造【净水器】`); return; }
     // M5-8 读书条 5s，读完直接补水（不跳跃游戏时间）
+    // M6-5 drinking 音效在饮水读条期间循环播放，读条结束停止
+    if(window.Sfx) Sfx.play('drink', { loop:true });
     scene._interact={ remain:PROGRESS.defaultSec, totalSec:PROGRESS.defaultSec,
       label:`💧 正在饮水…`,
       done:()=>{
+        if(window.Sfx) Sfx.stopLoop();                       // 读条结束停止饮水循环音
         Core.resources.water -= needKg;
         Core.vitals.water = VITALS_DEF.water.max;
-        if(window.Sfx) Sfx.play('drink');   // M6-2 饮水音效
         pixelBurst(scene, scene.player.x, scene.player.y, { n:8, colors:[0x74c0fc,0xa5d8ff], up:true, spread:60, depth:18 });
         toast(`💧 饮水，水分回满（补水 ${needGram}g · 耗时 5 秒）`);
         logEvent('💧', '饮水', `消耗仓库水 ${needGram}g，水分回满`, `耗时 5 秒`);
@@ -155,10 +157,14 @@ function gatherPoint(scene, spr){
     return;
   }
   if(scene._interact || scene._sleeping){ toast('⚠ 当前有交互进行中，稍后再试'); return; }
-  const type=spr.getData('type'), rawAmt=spr.getData('amount');
+  const type=spr.getData('type'), node=spr.getData('node');
   // M3-3：特色系数加成（金属 × spec.metal，有机物 × spec.organics）
   const specK = type==='metal' ? 'metal' : 'organics';
-  const amt = rawAmt * planetSpec(specK);
+  const specC = planetSpec(specK);
+  // M6-5 采集点带库存：单次采集取随机基础量，但每次不超过剩余库存
+  const base= rand(GATHER.amountMin,GATHER.amountMax);
+  const take = node ? Math.min(base, Math.max(0,node.stock||0)) : base;
+  const amt = take * specC;
   scene._interact={ remain:PROGRESS.gatherSec, totalSec:PROGRESS.gatherSec,
     label:`⛏ 正在采集${type==='metal'?'金属':'有机物'}…`,
     done:()=>{
@@ -180,8 +186,33 @@ function gatherPoint(scene, spr){
         n:10,
         colors: type==='metal' ? [0xd8e2ff,0x9bc6ff] : [0x9befb6,0x6fe0a8],
         up:true, spread:82, depth:10 });
-      // 重新生成（采集量来自数据层）
-      spr.setData('amount',rand(GATHER.amountMin,GATHER.amountMax));
+      // M6-5 扣减库存，采完消失（采集点数量次日 0:00 由 _refreshCollect 补足）
+      if(node){
+        node.stock = Math.max(0, node.stock - take);
+        if(node.stock <= 0) removeCollect(spr);
+      }
     }};
   showProgress(scene._interact.remain, scene._interact.totalSec, scene._interact.label);
+}
+
+// M6-5 移除一个已采光的采集点：销毁 sprite/阴影圆/碰撞箱，并从数据表 Core.collectNodes 删除
+function removeCollect(spr){
+  const scene=game && game.scene.getScene('Play');
+  const node=spr.getData('node'), type=spr.getData('type');
+  if(scene){
+    const i=scene.resPoints.indexOf(spr); if(i>=0) scene.resPoints.splice(i,1);
+    if(node){
+      if(node._obsCircle) node._obsCircle.destroy();
+      node._obsCircle=null; node._spr=null;
+    }
+    try{ spr.destroy(); }catch(e){}
+    if(node){
+      const oi=scene._obstacles.findIndex(o=>o&&o._node===node);
+      if(oi>=0) scene._obstacles.splice(oi,1);
+    }
+  }
+  if(node && Core.collectNodes && Core.collectNodes[type]){
+    const a=Core.collectNodes[type].indexOf(node);
+    if(a>=0) Core.collectNodes[type].splice(a,1);
+  }
 }

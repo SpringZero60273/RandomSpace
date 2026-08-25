@@ -25,6 +25,7 @@
   let noiseBuf = null;     // 复用的噪声 loop buffer
   let curBgm = -1;         // 当前 BGM 索引
   let bgmSrc = null;       // 当前 BGM source(用于停/换)
+  let loopNode = null;     // 交互读条循环音（饮水：读条期间持续播放，结束后停止）
   let envNodes = null;     // 环境声节点组（实时维持的风/雨 loop）
   let envKind = '';        // 当前环境声类型
   let thunderTimer = 0;    // 雷暴：距离下一次雷声的现实秒
@@ -49,6 +50,34 @@
     // 复用噪声缓冲（环境风/雨/雷共用）
     noiseBuf = makeNoise(NOISE_SEC);
     return ctx;
+  }
+
+  /* M6-4 用户提供的音效文件 → 音效 key 映射（路径相对 index.html/服务器根）。
+     优先加载替换 JS 合成；该文件缺失/解码失败时保留 JS 合成回退。 */
+  const FILE_SFX = {
+    'walkGrass':'src/sounds/walkingGrass.mp3',   // 草地脚步
+    'walkSoil' :'src/sounds/walkingSoil.mp3',    // 泥土脚步
+    'drink'    :'src/sounds/drinking.mp3',       // 饮水
+    'click'    :'src/sounds/click.mp3',          // 常规点击（原 clinking.mp3）
+    'menuClick':'src/sounds/menuClick.mp3',      // 菜单/面板按钮点击（原 clinkingMean.mp3）
+    'upgrade'  :'src/sounds/machineUpgrade.mp3', // 设施升级
+    'thunder'  :'src/sounds/rainAndThunder.mp3', // 雷雨（雷声）
+  };
+  /* 异步拉取并解码用户音效文件，成功则写入 buffers 同名 key（覆盖 JS 合成），失败静默保留合成 */
+  async function loadFiles(){
+    const jobs=[];
+    for(const name in FILE_SFX){
+      const url=FILE_SFX[name];
+      jobs.push(
+        fetch(url).then(r=>{ if(!r.ok) throw 0; return r.arrayBuffer(); })
+          .then(ab=>ctx.decodeAudioData(ab))
+          .then(buf=>{ buffers[name]=buf; })
+          .catch(()=>{ /* 缺文件/解码失败 → 继续用 JS 合成 */ })
+      );
+    }
+    await Promise.all(jobs);
+    // 菜单点击文件缺失/失败时，复用常规点击 buffer 兜底，保证有声
+    if(!buffers.menuClick && buffers.click) buffers.menuClick = buffers.click;
   }
 
   /* 生成 1/f 棕噪声缓冲（底色更"自然"，适合作风/水/气流底噪） */
@@ -97,9 +126,17 @@
   /* 预渲染所有一次性音效到 buffers */
   async function bakeSfx(){
     const S = {
-      /* 点击：短促高频"滴" */
-      click: render(0.10, (ac,out)=>{
-        osc(ac,out,'square', 960, 0, 0.09, 0.5);
+      /* 点击：清澈清脆短"叮"（triangle 主音 + 2 倍泛音，快速衰减、低音量，避免尖锐刺耳） */
+      click: render(0.12, (ac,out)=>{
+        const g=envWrap(ac,out,0.12,{peak:0.26,rise:0.002,fall:0.06});
+        const o=ac.createOscillator(), og=ac.createGain();
+        o.type='triangle'; o.frequency.setValueAtTime(880,0);
+        o.frequency.exponentialRampToValueAtTime(1108,0.05);   // 轻微上扬更"清"
+        og.gain.value=0.5; o.connect(og); og.connect(g);
+        o.start(0); o.stop(0.055);
+        const o2=ac.createOscillator(), og2=ac.createGain();
+        o2.type='sine'; o2.frequency.value=1760; og2.gain.value=0.10;   // 泛音提"脆"
+        o2.connect(og2); og2.connect(g); o2.start(0.003); o2.stop(0.05);
       }),
       /* 饮水：三段向上滑音的咕嘟 */
       drink: render(0.7, (ac,out)=>{
@@ -241,6 +278,17 @@
     opt = opt||{};
     const b = buffers[name];
     if(!b) return;
+    // 循环模式（读条音效）：先停掉上一个循环音，再起一个新的直到 stopLoop() 调用
+    if(opt.loop){
+      if(loopNode){ try{ loopNode.src.stop(); }catch(e){} loopNode=null; }
+      const s=ctx.createBufferSource(); s.buffer=b; s.loop=true;
+      s.playbackRate.value = opt.scale||1;
+      const g=ctx.createGain(); g.gain.value = opt.vol!=null ? opt.vol : 0.5;
+      s.connect(g); g.connect(sfxGain);
+      s.start();
+      loopNode={ src:s };
+      return;
+    }
     const s=ctx.createBufferSource(); s.buffer=b;
     s.playbackRate.value = opt.scale||1;
     const g=ctx.createGain(); g.gain.value = opt.vol!=null?opt.vol:1;
@@ -248,22 +296,66 @@
     s.start();
   }
 
-  /* 步音节流：舱内金属地板 vs 舱外地面 */
-  function step(inCabin){
+  /* 停止当前循环音（读条音效结束时调用） */
+  function stopLoop(){
+    if(loopNode){ try{ loopNode.src.stop(); }catch(e){} loopNode=null; }
+  }
+
+  /* 步音节流：按脚下地表材质播放脚步声。
+   * 草/泥优先用用户音效文件(walkingGrass/walkingSoil)；舱内回退到早期清脆金属合成；
+   * 沙/冰/石等无文件材质用 JS 合成兜底。 */
+  function step(surf){
     if(!ctx || !voiceOn) return;
-    if(stepAcc < 0.30) return;   // 每 0.30s 一步
+    if(stepAcc < 0.28) return;   // 每 0.28s 一步
     stepAcc = 0;
     stepOn ^= 1;
+    // —— 用户音效文件优先（草/泥）——
+    const fileKey = surf==='grass' ? 'walkGrass'
+                  : surf==='dirt'  ? 'walkSoil' : '';
+    if(fileKey && buffers[fileKey]){
+      const one=ctx.createBufferSource(); one.buffer=buffers[fileKey];
+      one.playbackRate.value = 0.9 + stepOn*0.12;   // 左右脚微差更自然
+      const g=ctx.createGain();
+      g.gain.setValueAtTime(0, ctx.currentTime);
+      g.gain.linearRampToValueAtTime(0.6, ctx.currentTime+0.012);
+      g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime+0.2);
+      one.connect(g); g.connect(sfxGain);
+      one.start(); one.stop(ctx.currentTime+0.22);
+      return;
+    }
+    // —— JS 合成兜底 ——
+    let ftyp='bandpass', fr=700, Q=1.0, peak=0.24, ring=0, rPk=0;
+    if(surf==='cabin'){          // 舱内金属（回退早期清脆金属，非铁板）
+      ftyp='highpass'; fr=900; Q=0.7; peak=0.24; ring=0; rPk=0;
+    } else if(surf==='dirt'){    // 泥土：中低频闷实
+      ftyp='bandpass'; fr=360; Q=0.9; peak=0.30; ring=0; rPk=0;
+    } else if(surf==='grass'){   // 草丛：中频柔软噗踏
+      ftyp='bandpass'; fr=540; Q=0.9; peak=0.26; ring=0; rPk=0;
+    } else if(surf==='sand'){    // 沙地：高频细碎沙沙
+      ftyp='highpass'; fr=2200; Q=0.8; peak=0.20; ring=0; rPk=0;
+    } else if(surf==='ice'){     // 冰面：清脆咔嚓
+      ftyp='bandpass'; fr=1900; Q=1.6; peak=0.26; ring=2300; rPk=0.12;
+    } else if(surf==='rock'){    // 岩石：中高频硬哒
+      ftyp='bandpass'; fr=950; Q=1.1; peak=0.28; ring=1500; rPk=0.10;
+    }
     const s=ctx.createBufferSource(); s.buffer=noiseBuf;
-    s.playbackRate.value = 0.9;
-    const f=ctx.createBiquadFilter(); f.type= inCabin?'highpass':'lowpass';
-    f.frequency.value = inCabin?900:500;
+    s.playbackRate.value = 0.8 + stepOn*0.2;
+    const f=ctx.createBiquadFilter(); f.type=ftyp; f.frequency.value=fr; f.Q.value=Q;
     const g=ctx.createGain();
     g.gain.setValueAtTime(0, ctx.currentTime);
-    g.gain.linearRampToValueAtTime(0.22, ctx.currentTime+0.02);
+    g.gain.linearRampToValueAtTime(peak, ctx.currentTime+0.016);
     g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime+0.12);
     s.connect(f); f.connect(g); g.connect(sfxGain);
     s.start(); s.stop(ctx.currentTime+0.13);
+    // 特征泛音（冰/石）
+    if(ring>0){
+      const o=ctx.createOscillator(), og=ctx.createGain();
+      o.type='triangle'; o.frequency.value=ring;
+      og.gain.setValueAtTime(0, ctx.currentTime);
+      og.gain.linearRampToValueAtTime(rPk, ctx.currentTime+0.008);
+      og.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime+0.06);
+      o.connect(og); og.connect(sfxGain); o.start(); o.stop(ctx.currentTime+0.07);
+    }
   }
   function update(dt){
     // 步音节流计数
@@ -370,11 +462,13 @@
       if(!buffers._baked){
         buffers._baked=true;
         bakeSfx().then(()=>bakeBgm());
+        loadFiles();                     // M6-4 并行拉取用户音效文件（成功覆盖合成，失败保留）
       }
       // 默认静音位——进入游戏后再由游戏方决定是否开 BGM
       stepAcc=0;
     },
     play,
+    stopLoop,
     setBgm,
     setWeather,
     update,

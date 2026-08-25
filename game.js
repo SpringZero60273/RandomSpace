@@ -200,6 +200,16 @@ function planetBiome(p){
 }
 function planetLandable(p){ return !p || planetBiome(p)!=='gas'; }
 
+// M6-3 当前脚下地表材质 → 步音 key（草/泥/沙/冰/石）；草地内随机出现泥地斑块
+function surfaceStepKey(){
+  const bio = planetBiome(Core.planet);
+  if(bio==='grass') return Math.random()<0.35 ? 'dirt' : 'grass';
+  if(bio==='desert') return 'sand';
+  if(bio==='snow')   return 'ice';
+  if(bio==='ocean')  return 'dirt';
+  return 'rock';
+}
+
 /* M5-3 像素风格地表：二维 value noise（平滑插值 + 无缝平铺）
  * 返回函数 (x,y) → [0,1] 连续噪声值，用于决定结晶颜色（草地/泥土等） */
 function makeValueNoise(seed){
@@ -831,7 +841,8 @@ class PlayScene extends Phaser.Scene {
       scene.player.x=clamp(scene.player.x,30,WORLD_W-30);
       scene.player.y=clamp(scene.player.y,30,WORLD_H-30);
       scene.player.flipX=vx<0;
-      if(window.Sfx) Sfx.step(inCabinMov);   // M6-2 脚步音（Sfx 内自带节流，区分舱内/舱外）
+      // M6-3 脚步：舱内金属 / 舱外按星球地表材质（草/泥/沙/冰/石），由 Sfx.step 内部合成音色
+      if(window.Sfx) Sfx.step( inCabinMov ? 'cabin' : surfaceStepKey() );
     }
 
     // ===== M6-2 进出舱室：检测舱内/舱外切换，触发气闸排气声 =====
@@ -871,6 +882,8 @@ class PlayScene extends Phaser.Scene {
     if(Core.day !== prevDay){
       // 每日推进一次：事件冷却扣减 + 抽取新事件
       maybeTriggerDailyEvent();
+      // M6-5 每日 0:00 补足采集点（有机物 3 个、金属 2 个，数量不足时随机刷新）
+      if(scene._refreshCollect) scene._refreshCollect();
       // 资源结算接富饶度 buff：把 richnessBuffMult 应用于 richness（下一帧计算会生效，临时乘子已在 Core 上）
     }
     // 地表右上状态条：当前星球 / 时段 / 天气  (M3-3 追加特色资源徽章)
@@ -1319,6 +1332,9 @@ class PlayScene extends Phaser.Scene {
     }
     // 重建待施工表（读档/跃迁后仍需施工）
     if(window.SimGrid) repopulatePending();
+    // M6-3 读档修复：_buildBase 只画已建成设施，施工中脚手架依赖 refreshPlayRender；
+    // 开局/重开/跃迁/读档进场景时统一重建一次，避免"在建设施读档后消失、无法继续施工"
+    refreshPlayRender();
   }
 
   /* M5-3 舱室：基地中央有墙矩形 + 出入口缓冲双门 + 三个回补交互点 */
@@ -1494,23 +1510,80 @@ class PlayScene extends Phaser.Scene {
   }
   _dropGhost(){ const g=this._ghost; if(g) g.destroy(); this._ghost=null; }
 
+  /* M6-5 采集点系统：每个采集点带库存(stock)，采集完消失；每日0:00补足 3 有机物 + 2 金属。
+   * 数据存 Core.collectNodes（{organics:[],metal:[]}，node={x,y,stock}），随星球/存档保持不变。 */
+  _seedCollect(){
+    const scene=this;
+    // 以当前星球为维度：已存在则复用（开局/读档保留），否则生成默认 3 有机物 + 2 金属
+    if(Core.collectNodes && Core.collectNodes.organics && Core.collectNodes.metal) return;
+    Core.collectNodes={ organics:[], metal:[] };
+    const spawn=(type,n)=>{
+      for(let i=0;i<n;i++){
+        const p=scene._randCollectPos(type, Core.collectNodes);
+        Core.collectNodes[type].push({ x:p.x, y:p.y, stock:rand(GATHER.amountMin*3, GATHER.amountMax*4) });
+      }
+    };
+    spawn('organics', 3); spawn('metal', 2);
+  }
+  // 在世界边缘环带随机取一个点位，尽量避开已有点（至少间隔 90px）
+  _randCollectPos(type, nodes){
+    const MAR=420, RMAX=840;
+    let x=0,y=0,tries=0;
+    do{
+      const ang=rand(0, Math.PI*2), r=rand(MAR, RMAX);
+      x=BASE_R+Math.cos(ang)*r; y=BASE_R+Math.sin(ang)*r; tries++;
+    } while(tries<80 && this._collideCollect(x,y,nodes));
+    return {x,y};
+  }
+  _collideCollect(x,y,nodes){
+    for(const t of ['organics','metal']){
+      for(const n of (nodes[t]||[])){ if(n && Math.hypot(n.x-x,n.y-y)<90) return true; }
+    }
+    return false;
+  }
+  // 为一个采集点数据创建场景内的 sprite + 阴影圆 + 碰撞箱
+  _spawnCollectPoint(type, node){
+    const scene=this;
+    if(!node || (node._spr && node._spr.active)) return;
+    const spr=scene.add.image(node.x,node.y, type==='metal'?'ore':'organics');
+    spr.setScale(1.8).setDepth(3);
+    spr.setData('type',type).setData('node',node);
+    spr.setInteractive({useHandCursor:true});
+    spr.on('pointerdown',()=>gatherPoint(scene, spr));
+    node._spr=spr;
+    scene.resPoints.push(spr);
+    node._obsCircle=scene.add.circle(node.x,node.y,type==='metal'?26:24,0x000000,0.2).setDepth(2);
+    scene._obstacles.push({ cx:node.x, cy:node.y, hw:type==='metal'?30:26, hh:type==='metal'?28:24, _node:node }); // M5-17 资源点碰撞箱
+  }
+  // M6-5 每日0:00刷新：有机物补到 3 个、金属补到 2 个（采集点数量不足时随机补充）
+  _refreshCollect(){
+    const scene=this;
+    scene._seedCollect();
+    const target={ organics:3, metal:2 };
+    let added=0;
+    for(const type in target){
+      const arr=Core.collectNodes[type];
+      const need=Math.max(0, target[type] - (arr?arr.length:0));
+      for(let i=0;i<need;i++){
+        const p=scene._randCollectPos(type, Core.collectNodes);
+        const node={ x:p.x, y:p.y, stock:rand(GATHER.amountMin*3, GATHER.amountMax*4) };
+        Core.collectNodes[type].push(node);
+        scene._spawnCollectPoint(type, node);
+        added++;
+      }
+    }
+    if(added>0) toast('🌱 星球各处刷新出新的采集点');
+    return added;
+  }
   _buildResources(){
     const scene=this;
     scene.resPoints=[];
-    const MAR=420, N=RES_DIRECT;
-    for(let i=0;i<N;i++){
-      const ang=i/N*Math.PI*2 + rand(-0.2,0.2);
-      const r=rand(MAR,MAR+420);
-      const x=BASE_R+Math.cos(ang)*r, y=BASE_R+Math.sin(ang)*r;
-      const type=i%2===0?'metal':'organics';
-      const spr=scene.add.image(x,y, type==='metal'?'ore':'organics');
-      spr.setScale(1.8).setDepth(3);
-      spr.setData('type',type).setData('amount',rand(GATHER.amountMin,GATHER.amountMax));
-      spr.setInteractive({useHandCursor:true});
-      spr.on('pointerdown',()=>gatherPoint(scene, spr));
-      scene.resPoints.push(spr);
-      scene.add.circle(x,y,type==='metal'?26:24,0x000000,0.2).setDepth(2);
-      scene._obstacles.push({ cx:x, cy:y, hw:type==='metal'?30:26, hh:type==='metal'?28:24 });  // M5-17 资源点碰撞箱
+    scene._seedCollect();
+    for(const type of ['organics','metal']){
+      for(const node of (Core.collectNodes[type]||[])){
+        if(!node || node.stock<=0) continue;
+        scene._spawnCollectPoint(type, node);
+      }
     }
   }
 
@@ -2243,6 +2316,7 @@ function upgradeInstance(k, bid){
   b.level++;
   if(k==='robot' && Core.robots<ROBOT_MAX){ Core.robots++; }
   toast(`⬆️ ${FACILITIES[k].name} #${b.id} 升级至 Lv.${b.level}`);
+  if(window.Sfx) Sfx.play('upgrade');   // M6-4 升级音效（用户 machineUpgrade.mp3 优先，缺用合成）
   refreshPlayRender();
 }
 
@@ -2693,26 +2767,44 @@ function toggleSiliconSynth(){
   renderSynth();
 }
 // 普通燃料合成：10kWh 电 + 10kg 有机物 + 10000ml 氧 → 10L 燃料
+// M6-5 合成需现实读条 10s，读条结束后才扣除资源并结算产出
 function synthFuelNormal(){
+  const scene=game && game.scene.getScene('Play');
+  if(scene && (scene._interact || scene._sleeping)){ toast('⚠ 正在处理其他操作，请稍候'); return; }
   if((Core.resources.energy||0)   < 10){ toast('⚠ 电量不足 10 kWh'); return; }
   if((Core.resources.organics||0) < 10){ toast('⚠ 有机物不足 10 kg'); return; }
   if((Core.resources.oxygen||0)   < 10000){ toast('⚠ 氧气不足 10000 ml'); return; }
-  Core.resources.energy-=10; Core.resources.organics-=10; Core.resources.oxygen-=10000;
-  storeAdd('fuel', 10);
-  toast('⛽ 普通燃料 +10 L');
-  logEvent('⛽','燃料合成',`耗 10kWh电+10kg有机+10000ml 氧`, '产出 10L 燃料');
-  renderSynth();
+  const commit=()=>{
+    Core.resources.energy-=10; Core.resources.organics-=10; Core.resources.oxygen-=10000;
+    storeAdd('fuel', 10);
+    toast('⛽ 普通燃料 +10 L');
+    logEvent('⛽','燃料合成',`耗 10kWh电+10kg有机+10000ml 氧`, '产出 10L 燃料');
+    renderSynth();
+  };
+  if(scene){
+    scene._interact={ remain:10, totalSec:10, label:'⛽ 普通燃料合成中…', done:commit };
+    showProgress(scene._interact.remain, scene._interact.totalSec, scene._interact.label);
+  } else commit();
 }
 // 硅岩燃料合成：需先建造【硅岩精炼机】；100kWh 电 + 100kg 有机 + 10kg 金属 + 10kg 硅岩 → 1 单元
+// M6-5 硅岩燃料合成需现实读条 30s
 function synthFuelSilicon(){
   if(!Core.lvl('silicon')){ toast('⚠ 需先建造【硅岩精炼机】'); renderSynth(); return; }
+  const scene=game && game.scene.getScene('Play');
+  if(scene && (scene._interact || scene._sleeping)){ toast('⚠ 正在处理其他操作，请稍候'); return; }
   const need={ energy:100, organics:100, metal:10, silicon:10 };
   for(const k in need){ if((Core.resources[k]||0)<need[k]){ toast('⚠ 需 100kWh 电 + 100kg 有机 + 10kg 金属 + 10kg 硅岩'); renderSynth(); return; } }
-  for(const k in need) Core.resources[k]-=need[k];
-  storeAdd('siliconFuel', 1);
-  toast('🔥 合成硅岩燃料单元 +1');
-  logEvent('🔥','硅岩燃料合成',`耗 100kWh+100kg有机+10kg金属+10kg硅岩`, '产出 1 个硅岩燃料单元');
-  renderSynth();
+  const commit=()=>{
+    for(const k in need) Core.resources[k]-=need[k];
+    storeAdd('siliconFuel', 1);
+    toast('🔥 合成硅岩燃料单元 +1');
+    logEvent('🔥','硅岩燃料合成',`耗 100kWh+100kg有机+10kg金属+10kg硅岩`, '产出 1 个硅岩燃料单元');
+    renderSynth();
+  };
+  if(scene){
+    scene._interact={ remain:30, totalSec:30, label:'🔥 硅岩燃料合成中…（30s）', done:commit };
+    showProgress(scene._interact.remain, scene._interact.totalSec, scene._interact.label);
+  } else commit();
 }
 function renderSynth(){
   const r=Core.resources, box=$('synthActions'); if(!box) return;
@@ -2845,6 +2937,7 @@ function restartGame(){
   Core.buildings={}; Core.robots=0; Core.stations={}; Core.visitedPlanets.clear();
   Core.planetStash={}; Core.cargoManifest=null;  // M2-3 分片/装载复位
   Core.starmap={ stage:-1, finished:false };      // M4-2 星门状态机：-1 未启动，0/1/2 阶段，finish=已点火
+  Core.collectNodes=null;                          // M6-5 重开时重新生成采集点
   Core.eventLog=[]; Core._pendingEvent=null; // M3-2 事件日志
   Core.solarDebuff=1; Core.solarDebuffHours=0;
   Core.gridHalfHours=0;
@@ -2899,6 +2992,7 @@ function serializeSave(){
     visited: Core.visitedPlanets ? [...Core.visitedPlanets] : [],
     drone: Object.assign({}, Core.drone, { enriched:[...(Core.drone&&Core.drone.enriched?Core.drone.enriched:[])] }),
     weather: Core.weather || { key:'clear', remain:0 },
+    collectNodes: Core.collectNodes || null,
     flag: {
       everGathered:Core.everGathered, everDrone:Core.everDrone, everComfort:Core.everComfort,
       solarDebuff:Core.solarDebuff??1, solarDebuffHours:Core.solarDebuffHours||0,
@@ -2974,6 +3068,7 @@ function restoreSession(d){
   Core.visitedPlanets = new Set(d.visited||[]);
   Core.drone = Object.assign({ state:'idle', tx:0, ty:0, cd:0, found:0, enriched:new Set() }, d.drone||{}, { enriched:new Set((d.drone&&d.drone.enriched)||[]) });
   Core.weather = d.weather || { key:'clear', remain:0 };
+  Core.collectNodes = d.collectNodes || null;   // M6-5 采集点状态：读档保留，缺失则进场景时重新生成
   const f=d.flag||{};
   Core.everGathered=f.everGathered||false; Core.everDrone=f.everDrone||false; Core.everComfort=f.everComfort||false;
   Core.solarDebuff=(f.solarDebuff!=null)?f.solarDebuff:1; Core.solarDebuffHours=f.solarDebuffHours||0;
@@ -3005,6 +3100,19 @@ function continueGame(){
   hudShow(); renderHudStats(); renderGoalCard();
   launchPlayScene();
   toast('↻ 已读取上次进度，继续生存');
+}
+
+// M6-3 导入存档文件：解析校验后写入自动存档位并直接进入游戏（需用户选择 .json 存档）
+function importSaveGame(text){
+  let d=null;
+  try{ d=JSON.parse(text); }catch(e){ toast('⚠ 存档文件解析失败（非有效 JSON）'); return; }
+  if(!d || d.v!==1){ toast('⚠ 存档格式不受支持（缺少 v=1 版本标记）'); return; }
+  if(!d.resources || !d.buildings || !d.planets){ toast('⚠ 存档结构不完整，无法导入'); return; }
+  try{ localStorage.setItem(SAVE_KEY, JSON.stringify(d)); }
+  catch(e){ toast('⚠ 写入本地存档失败，请检查存储空间'); return; }
+  $('btnContinue').style.display = '';
+  toast('📂 存档导入成功，正在进入游戏…');
+  continueGame();
 }
 
 // M5-3 保存：写入自动存档并导出 JSON 文件到本地（浏览器下载）
@@ -3316,7 +3424,28 @@ function exitGoal(){ $('goalScreen').classList.add('hidden'); hudShow(); }
     else{ restartGame(); }                                // 重开：安全重启
   });
   $('btnSettings').addEventListener('click',()=>{ $('helpScreen').classList.remove('hidden'); });
+
+  // ===== M6-3 导入存档文件：弹出文件选择，解析校验后读档进游戏 =====
+  const _importFile = $('importFile'), _btnImport = $('btnImport');
+  if(_btnImport) _btnImport.addEventListener('click', ()=>{
+    initAudio();                        // 用户手势内解锁音频
+    if(_importFile) _importFile.click();
+  });
+  if(_importFile) _importFile.addEventListener('change', ()=>{
+    const f = _importFile.files && _importFile.files[0];
+    if(!f) return;
+    const rd = new FileReader();
+    rd.onload = ()=>{ importSaveGame(rd.result); _importFile.value=''; };
+    rd.readAsText(f);
+  });
   $('btnHelpBack').addEventListener('click',()=>{ $('helpScreen').classList.add('hidden'); });
+
+  // ===== M6-4 菜单/面板按钮（.panel-btn）统一播放 menuClick；常规点击仍走 Sfx.play('click') =====
+  document.addEventListener('click', (e)=>{
+    if(!window.Sfx || !window._audioInit) return;
+    const _el = e.target && e.target.closest ? e.target.closest('.panel-btn') : null;
+    if(_el) Sfx.play('menuClick', { vol:0.7 });
+  });
   // M5-3 目标卡收起/展开
   $('btnGoalToggle').addEventListener('click',()=>{
     const c=$('goalCard'); c.classList.toggle('collapsed');
@@ -3359,8 +3488,6 @@ function exitGoal(){ $('goalScreen').classList.add('hidden'); hudShow(); }
   $('btnStorageBack').addEventListener('click',exitStorage);
   $('btnMapBack').addEventListener('click',exitMap);
   $('btnTravel').addEventListener('click',()=>doTravel());
-  $('btnTravelQuick').addEventListener('click',()=>addFuel());
-  $('btnAutoFuel').addEventListener('click',()=>addFuel());
   $('btnRestart').addEventListener('click',restartGame);
   // M5-3 底部操作栏自适应折叠：超出宽度时最右侧按钮收进"更多"弹层
   initHudAdaptive();
@@ -3389,7 +3516,7 @@ function initHudAdaptive(){
   const handers={
     btnBuild:()=>enterBuild(), btnMap:()=>enterMap(),
     btnStorage:()=>enterStorage(), btnLog:()=>openEventLog(), btnStarmap:()=>enterStarmap(),
-    btnTravelQuick:()=>addFuel(), btnSave:()=>exportSaveFile(), btnExit:()=>exitGame(),
+    btnSave:()=>exportSaveFile(), btnExit:()=>exitGame(),
     btnStats:()=>enterResMonitor(),
     btnSynth:()=>enterSynth(), btnBgm:()=>{$('btnBgm').click();},   // M6-2 折叠态转发需含合成面板/音乐钮
   };
